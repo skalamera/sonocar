@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowLeft, Check, CheckCircle2, Cloud } from "lucide-react";
+import { ArrowLeft, Check, CheckCircle2, Cloud, PlayCircle } from "lucide-react";
 import type { GeminiModelId, VehicleProfile } from "@/lib/models";
 
 export function SettingsView({
@@ -9,12 +9,14 @@ export function SettingsView({
   initialModel,
   initialVehicle,
   onBack,
+  onReplayIntro,
   onSave,
 }: {
   aiConfigured: boolean;
   initialModel: GeminiModelId;
   initialVehicle: VehicleProfile;
   onBack: () => void;
+  onReplayIntro: () => void;
   onSave: (model: GeminiModelId, vehicle: VehicleProfile) => void;
 }) {
   const [selectedModel, setSelectedModel] =
@@ -222,6 +224,15 @@ export function SettingsView({
           >
             {saved && <Check className="h-5 w-5" />}
             {saved ? "Settings Saved" : "Save Settings"}
+          </button>
+
+          <button
+            type="button"
+            onClick={onReplayIntro}
+            className="flex h-11 w-full items-center justify-center gap-2 rounded-2xl border border-[#1E2B3E] bg-[#0E141F] text-sm font-semibold text-[#94A3B8] transition hover:border-[#00E5FF]/40 hover:text-[#00E5FF]"
+          >
+            <PlayCircle className="h-4 w-4 text-[#00E5FF]" />
+            Replay Logo Reveal
           </button>
         </div>
       </div>

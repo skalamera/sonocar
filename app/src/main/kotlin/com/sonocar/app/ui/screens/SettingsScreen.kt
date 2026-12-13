@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ButtonDefaults
@@ -76,6 +77,7 @@ fun SettingsScreen(
     initialVehicle: VehicleProfile,
     keyTestState: KeyTestState,
     onBack: () -> Unit,
+    onReplayIntro: () -> Unit,
     onSaveSettings: (apiKey: String, model: String, vehicle: VehicleProfile, verifyKey: Boolean) -> Unit,
     onResetKeyTest: () -> Unit
 ) {
@@ -306,6 +308,19 @@ fun SettingsScreen(
                     savedToast = true
                 }
             )
+            OutlinedButton(
+                onClick = onReplayIntro,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, HairlineBorder),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextSecondary)
+            ) {
+                Icon(Icons.Rounded.PlayCircle, contentDescription = null, tint = CyanPrimary)
+                Spacer(Modifier.width(8.dp))
+                Text("Replay Logo Reveal", color = TextSecondary, fontWeight = FontWeight.SemiBold)
+            }
             Spacer(Modifier.height(12.dp))
         }
     }

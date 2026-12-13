@@ -30,12 +30,24 @@ import { ContextSetupView } from "@/components/ContextSetupView";
 import { ReportView, type AnalysisProgress } from "@/components/ReportView";
 import { SettingsView } from "@/components/SettingsView";
 import { LiveCameraModal } from "@/components/LiveCameraModal";
+import { LandingRevealView } from "@/components/LandingRevealView";
+import {
+  checkShouldShowIntroOnBoot,
+  markIntroCompleted,
+  touchLastActive,
+} from "@/lib/introSession";
 
 type ViewRoute =
+  | { name: "landing" }
   | { name: "home" }
   | { name: "context"; sessionId: string; durationMs: number }
   | { name: "report"; sessionId: string }
   | { name: "settings" };
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
 
 function uploadBlobWithProgress(
   uploadUrl: string,
@@ -95,7 +107,7 @@ export function SonoCarApp({
 }: {
   initialAiConfigured: boolean;
 }) {
-  const [route, setRoute] = useState<ViewRoute>({ name: "home" });
+  const [route, setRoute] = useState<ViewRoute | null>(null);
   const [sessions, setSessions] = useState<DiagnosticSession[]>([]);
   const [defaultVehicle, setDefaultVehicle] =
     useState<VehicleProfile>(EMPTY_VEHICLE);
@@ -109,11 +121,33 @@ export function SonoCarApp({
   const [analysis, setAnalysis] = useState<AnalysisProgress>({ kind: "idle" });
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [isStandalone, setIsStandalone] = useState(false);
+  const [deferredInstallPrompt, setDeferredInstallPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
 
   useEffect(() => {
+    setRoute(
+      checkShouldShowIntroOnBoot() ? { name: "landing" } : { name: "home" }
+    );
     setDefaultVehicle(loadDefaultVehicle());
     setSelectedModel(loadSelectedModel());
     loadSessions().then(setSessions);
+
+    const standalone =
+      window.matchMedia("(display-mode: standalone)").matches ||
+      (window.navigator as { standalone?: boolean }).standalone === true;
+    setIsStandalone(standalone);
+
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setIsStandalone(true);
+      setDeferredInstallPrompt(null);
+    };
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    window.addEventListener("appinstalled", onAppInstalled);
 
     fetch("/api/health")
       .then((r) => r.json())
@@ -123,6 +157,16 @@ export function SonoCarApp({
         }
       })
       .catch(() => {});
+
+    const onVisibilityOrPageHide = () => touchLastActive();
+    window.addEventListener("pagehide", onVisibilityOrPageHide);
+    document.addEventListener("visibilitychange", onVisibilityOrPageHide);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+      window.removeEventListener("appinstalled", onAppInstalled);
+      window.removeEventListener("pagehide", onVisibilityOrPageHide);
+      document.removeEventListener("visibilitychange", onVisibilityOrPageHide);
+    };
   }, []);
 
   const ingestVideoBlob = async (
@@ -435,6 +479,10 @@ export function SonoCarApp({
     }
   };
 
+  if (!route) {
+    return <div className="min-h-[100dvh] bg-[#030A10]" />;
+  }
+
   const activeSession =
     route.name === "context" || route.name === "report"
       ? sessions.find((s) => s.id === route.sessionId) ?? null
@@ -442,6 +490,28 @@ export function SonoCarApp({
 
   return (
     <>
+      {route.name === "landing" && (
+        <LandingRevealView
+          isStandalone={isStandalone}
+          canNativeInstall={deferredInstallPrompt !== null}
+          onTriggerNativeInstall={async () => {
+            if (!deferredInstallPrompt) return false;
+            await deferredInstallPrompt.prompt();
+            const choice = await deferredInstallPrompt.userChoice;
+            setDeferredInstallPrompt(null);
+            if (choice.outcome === "accepted") {
+              setIsStandalone(true);
+              return true;
+            }
+            return false;
+          }}
+          onEnter={() => {
+            markIntroCompleted();
+            setRoute({ name: "home" });
+          }}
+        />
+      )}
+
       {route.name === "home" && (
         <HomeView
           sessions={sessions}
@@ -505,6 +575,7 @@ export function SonoCarApp({
           initialModel={selectedModel}
           initialVehicle={defaultVehicle}
           onBack={() => setRoute({ name: "home" })}
+          onReplayIntro={() => setRoute({ name: "landing" })}
           onSave={(model, vehicle) => {
             saveSelectedModel(model);
             saveDefaultVehicle(vehicle);

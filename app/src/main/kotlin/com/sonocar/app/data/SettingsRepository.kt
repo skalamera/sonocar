@@ -71,6 +71,18 @@ class SettingsRepository(context: Context) {
         prefs.edit().putString(KEY_DEFAULT_VEHICLE, json.encodeToString(vehicle)).apply()
     }
 
+    fun getLastActiveMs(): Long = prefs.getLong(KEY_LAST_ACTIVE_MS, 0L)
+
+    fun updateLastActiveMs(nowMs: Long = System.currentTimeMillis()) {
+        prefs.edit().putLong(KEY_LAST_ACTIVE_MS, nowMs).apply()
+    }
+
+    fun shouldShowIntro(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val last = getLastActiveMs()
+        if (last <= 0L) return true
+        return (nowMs - last) >= INTRO_COOLDOWN_MS
+    }
+
     private fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = (keyStore.getEntry(KEYSTORE_ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
@@ -118,6 +130,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_API_KEY_FALLBACK = "gemini_api_key_raw"
         private const val KEY_MODEL = "selected_model"
         private const val KEY_DEFAULT_VEHICLE = "default_vehicle"
+        private const val KEY_LAST_ACTIVE_MS = "last_active_ms"
+        private const val INTRO_COOLDOWN_MS = 15L * 60L * 1000L
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEYSTORE_ALIAS = "sonocar_api_key_aes"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

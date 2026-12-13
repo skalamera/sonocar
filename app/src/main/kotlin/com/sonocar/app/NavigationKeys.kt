@@ -3,6 +3,7 @@ package com.sonocar.app
 import androidx.navigation3.runtime.NavKey
 import kotlinx.serialization.Serializable
 
+@Serializable data object LandingRoute : NavKey
 @Serializable data object HomeRoute : NavKey
 @Serializable data object CaptureRoute : NavKey
 @Serializable data class ContextRoute(val sessionId: String) : NavKey

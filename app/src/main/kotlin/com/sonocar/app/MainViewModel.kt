@@ -72,6 +72,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _keyTestState = MutableStateFlow<KeyTestState>(KeyTestState.Idle)
     val keyTestState: StateFlow<KeyTestState> = _keyTestState.asStateFlow()
 
+    val shouldShowIntroInitially: Boolean = settingsRepo.shouldShowIntro()
+
+    fun markIntroEntered() {
+        settingsRepo.updateLastActiveMs()
+    }
+
+    fun recordAppActive() {
+        if (settingsRepo.getLastActiveMs() > 0L) {
+            settingsRepo.updateLastActiveMs()
+        }
+    }
+
     fun getCurrentApiKey(): String = settingsRepo.getApiKey()
 
     fun getSession(sessionId: String): DiagnosticSession? {

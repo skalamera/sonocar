@@ -10,6 +10,7 @@ import androidx.navigation3.ui.NavDisplay
 import com.sonocar.app.ui.screens.CaptureScreen
 import com.sonocar.app.ui.screens.ContextSetupScreen
 import com.sonocar.app.ui.screens.HomeScreen
+import com.sonocar.app.ui.screens.LandingRevealScreen
 import com.sonocar.app.ui.screens.ReportScreen
 import com.sonocar.app.ui.screens.SettingsScreen
 
@@ -17,7 +18,8 @@ import com.sonocar.app.ui.screens.SettingsScreen
 fun MainNavigation(
     viewModel: MainViewModel = viewModel()
 ) {
-    val backStack = rememberNavBackStack(HomeRoute)
+    val startRoute = if (viewModel.shouldShowIntroInitially) LandingRoute else HomeRoute
+    val backStack = rememberNavBackStack(startRoute)
 
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
     val hasApiKey by viewModel.hasApiKey.collectAsStateWithLifecycle()
@@ -32,6 +34,18 @@ fun MainNavigation(
         backStack = backStack,
         onBack = { backStack.removeLastOrNull() },
         entryProvider = entryProvider {
+            entry<LandingRoute> {
+                LandingRevealScreen(
+                    onEnterApp = {
+                        viewModel.markIntroEntered()
+                        backStack.removeLastOrNull()
+                        if (backStack.lastOrNull() != HomeRoute) {
+                            backStack.add(HomeRoute)
+                        }
+                    }
+                )
+            }
+
             entry<HomeRoute> {
                 HomeScreen(
                     sessions = sessions,
@@ -123,6 +137,7 @@ fun MainNavigation(
                     initialVehicle = defaultVehicle,
                     keyTestState = keyTestState,
                     onBack = { backStack.removeLastOrNull() },
+                    onReplayIntro = { backStack.add(LandingRoute) },
                     onSaveSettings = { apiKey, model, vehicle, verifyKey ->
                         viewModel.saveSettings(apiKey, model, vehicle, verifyKey)
                     },
