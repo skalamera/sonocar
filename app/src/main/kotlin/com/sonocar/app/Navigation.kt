@@ -1,0 +1,134 @@
+package com.sonocar.app
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.ui.NavDisplay
+import com.sonocar.app.ui.screens.CaptureScreen
+import com.sonocar.app.ui.screens.ContextSetupScreen
+import com.sonocar.app.ui.screens.HomeScreen
+import com.sonocar.app.ui.screens.ReportScreen
+import com.sonocar.app.ui.screens.SettingsScreen
+
+@Composable
+fun MainNavigation(
+    viewModel: MainViewModel = viewModel()
+) {
+    val backStack = rememberNavBackStack(HomeRoute)
+
+    val sessions by viewModel.sessions.collectAsStateWithLifecycle()
+    val hasApiKey by viewModel.hasApiKey.collectAsStateWithLifecycle()
+    val selectedModel by viewModel.selectedModel.collectAsStateWithLifecycle()
+    val defaultVehicle by viewModel.defaultVehicle.collectAsStateWithLifecycle()
+    val analysisState by viewModel.analysisState.collectAsStateWithLifecycle()
+    val chatBusySessionId by viewModel.chatBusySessionId.collectAsStateWithLifecycle()
+    val chatError by viewModel.chatError.collectAsStateWithLifecycle()
+    val keyTestState by viewModel.keyTestState.collectAsStateWithLifecycle()
+
+    NavDisplay(
+        backStack = backStack,
+        onBack = { backStack.removeLastOrNull() },
+        entryProvider = entryProvider {
+            entry<HomeRoute> {
+                HomeScreen(
+                    sessions = sessions,
+                    hasApiKey = hasApiKey,
+                    defaultVehicle = defaultVehicle,
+                    onRecordClick = { backStack.add(CaptureRoute) },
+                    onImportVideo = { uri -> viewModel.importVideoUri(uri) },
+                    onImportedReady = { sessionId -> backStack.add(ContextRoute(sessionId)) },
+                    onSessionClick = { session ->
+                        if (session.telemetry == null && session.report == null) {
+                            backStack.add(ContextRoute(session.id))
+                        } else {
+                            backStack.add(ReportRoute(session.id))
+                        }
+                    },
+                    onDeleteSession = { sessionId -> viewModel.deleteSession(sessionId) },
+                    onSettingsClick = { backStack.add(SettingsRoute) }
+                )
+            }
+
+            entry<CaptureRoute> {
+                CaptureScreen(
+                    onBack = { backStack.removeLastOrNull() },
+                    onPrepareRecording = { viewModel.prepareNewRecording() },
+                    onVideoCaptured = { sessionId, file, zone ->
+                        viewModel.registerRecordedSession(sessionId, file, zone)
+                        backStack.removeLastOrNull()
+                        backStack.add(ContextRoute(sessionId))
+                    },
+                    onImportVideo = { uri -> viewModel.importVideoUri(uri) },
+                    onImportedReady = { sessionId ->
+                        backStack.removeLastOrNull()
+                        backStack.add(ContextRoute(sessionId))
+                    }
+                )
+            }
+
+            entry<ContextRoute> { key ->
+                val session = sessions.firstOrNull { it.id == key.sessionId }
+                if (session == null) {
+                    backStack.removeLastOrNull()
+                } else {
+                    ContextSetupScreen(
+                        session = session,
+                        hasApiKey = hasApiKey,
+                        onBack = { backStack.removeLastOrNull() },
+                        onOpenSettings = { backStack.add(SettingsRoute) },
+                        onStartAnalysis = { vehicle, captureContext, useAi ->
+                            viewModel.startDiagnosis(
+                                sessionId = session.id,
+                                vehicle = vehicle,
+                                context = captureContext,
+                                useAi = useAi
+                            )
+                            backStack.removeLastOrNull()
+                            backStack.add(ReportRoute(session.id))
+                        }
+                    )
+                }
+            }
+
+            entry<ReportRoute> { key ->
+                val session = sessions.firstOrNull { it.id == key.sessionId }
+                if (session == null) {
+                    backStack.removeLastOrNull()
+                } else {
+                    ReportScreen(
+                        session = session,
+                        hasApiKey = hasApiKey,
+                        analysisState = analysisState,
+                        chatBusy = chatBusySessionId == session.id,
+                        chatError = chatError,
+                        onBack = {
+                            viewModel.clearAnalysisError()
+                            backStack.removeLastOrNull()
+                        },
+                        onRetryAi = { viewModel.retryAiDiagnosis(session.id) },
+                        onOpenSettings = { backStack.add(SettingsRoute) },
+                        onToggleStep = { stepNum -> viewModel.toggleStepChecked(session.id, stepNum) },
+                        onSendChat = { question -> viewModel.sendFollowUpQuestion(session.id, question) }
+                    )
+                }
+            }
+
+            entry<SettingsRoute> {
+                SettingsScreen(
+                    initialApiKey = viewModel.getCurrentApiKey(),
+                    initialModel = selectedModel,
+                    initialVehicle = defaultVehicle,
+                    keyTestState = keyTestState,
+                    onBack = { backStack.removeLastOrNull() },
+                    onSaveSettings = { apiKey, model, vehicle, verifyKey ->
+                        viewModel.saveSettings(apiKey, model, vehicle, verifyKey)
+                    },
+                    onResetKeyTest = { viewModel.resetKeyTestState() }
+                )
+            }
+        }
+    )
+}

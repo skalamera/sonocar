@@ -1,0 +1,336 @@
+package com.sonocar.app
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.sonocar.app.audio.AudioAnalyzer
+import com.sonocar.app.data.SessionRepository
+import com.sonocar.app.data.SettingsRepository
+import com.sonocar.app.model.CaptureContext
+import com.sonocar.app.model.ChatMessage
+import com.sonocar.app.model.DiagnosticSession
+import com.sonocar.app.model.RecordingZone
+import com.sonocar.app.model.VehicleProfile
+import com.sonocar.app.network.GeminiDiagnosticClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+sealed interface AnalysisProgressState {
+    data object Idle : AnalysisProgressState
+    data class Running(
+        val sessionId: String,
+        val stepIndex: Int,
+        val message: String
+    ) : AnalysisProgressState
+    data class Error(
+        val sessionId: String,
+        val message: String
+    ) : AnalysisProgressState
+}
+
+sealed interface KeyTestState {
+    data object Idle : KeyTestState
+    data object Testing : KeyTestState
+    data object Success : KeyTestState
+    data class Failure(val message: String) : KeyTestState
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val settingsRepo = SettingsRepository(application)
+    private val sessionRepo = SessionRepository(application)
+    private val geminiClient = GeminiDiagnosticClient()
+
+    private val _sessions = MutableStateFlow(sessionRepo.loadSessions())
+    val sessions: StateFlow<List<DiagnosticSession>> = _sessions.asStateFlow()
+
+    private val _hasApiKey = MutableStateFlow(settingsRepo.hasApiKey())
+    val hasApiKey: StateFlow<Boolean> = _hasApiKey.asStateFlow()
+
+    private val _selectedModel = MutableStateFlow(settingsRepo.getSelectedModel())
+    val selectedModel: StateFlow<String> = _selectedModel.asStateFlow()
+
+    private val _defaultVehicle = MutableStateFlow(settingsRepo.getDefaultVehicle())
+    val defaultVehicle: StateFlow<VehicleProfile> = _defaultVehicle.asStateFlow()
+
+    private val _analysisState = MutableStateFlow<AnalysisProgressState>(AnalysisProgressState.Idle)
+    val analysisState: StateFlow<AnalysisProgressState> = _analysisState.asStateFlow()
+
+    private val _chatBusySessionId = MutableStateFlow<String?>(null)
+    val chatBusySessionId: StateFlow<String?> = _chatBusySessionId.asStateFlow()
+
+    private val _chatError = MutableStateFlow<String?>(null)
+    val chatError: StateFlow<String?> = _chatError.asStateFlow()
+
+    private val _keyTestState = MutableStateFlow<KeyTestState>(KeyTestState.Idle)
+    val keyTestState: StateFlow<KeyTestState> = _keyTestState.asStateFlow()
+
+    fun getCurrentApiKey(): String = settingsRepo.getApiKey()
+
+    fun getSession(sessionId: String): DiagnosticSession? {
+        return _sessions.value.firstOrNull { it.id == sessionId }
+    }
+
+    fun prepareNewRecording(): Pair<String, File> {
+        val id = UUID.randomUUID().toString()
+        val file = sessionRepo.createRecordingFile(id)
+        return id to file
+    }
+
+    fun registerRecordedSession(
+        sessionId: String,
+        videoFile: File,
+        zone: RecordingZone
+    ) {
+        val session = DiagnosticSession(
+            id = sessionId,
+            createdAtMs = System.currentTimeMillis(),
+            videoFilePath = videoFile.absolutePath,
+            vehicle = settingsRepo.getDefaultVehicle(),
+            context = CaptureContext(zone = zone)
+        )
+        _sessions.value = sessionRepo.upsertSession(session)
+        viewModelScope.launch(Dispatchers.IO) {
+            val thumb = AudioAnalyzer.extractThumbnail(videoFile, sessionRepo.createThumbnailFile(sessionId))
+            if (thumb != null) {
+                val updated = getSession(sessionId)?.copy(thumbnailPath = thumb) ?: return@launch
+                _sessions.value = sessionRepo.upsertSession(updated)
+            }
+        }
+    }
+
+    suspend fun importVideoUri(uri: Uri): Result<DiagnosticSession> = withContext(Dispatchers.IO) {
+        runCatching {
+            val id = UUID.randomUUID().toString()
+            val file = sessionRepo.importVideoUri(getApplication<Application>().contentResolver, uri, id)
+            val thumb = AudioAnalyzer.extractThumbnail(file, sessionRepo.createThumbnailFile(id))
+            val session = DiagnosticSession(
+                id = id,
+                createdAtMs = System.currentTimeMillis(),
+                videoFilePath = file.absolutePath,
+                thumbnailPath = thumb,
+                vehicle = settingsRepo.getDefaultVehicle(),
+                context = CaptureContext(zone = RecordingZone.ENGINE_BAY)
+            )
+            _sessions.value = sessionRepo.upsertSession(session)
+            session
+        }
+    }
+
+    fun startDiagnosis(
+        sessionId: String,
+        vehicle: VehicleProfile,
+        context: CaptureContext,
+        useAi: Boolean
+    ) {
+        val existing = getSession(sessionId) ?: return
+        val baseSession = existing.copy(vehicle = vehicle, context = context)
+        _sessions.value = sessionRepo.upsertSession(baseSession)
+
+        // If the user hasn't saved a default vehicle yet, remember this one for convenience
+        if (_defaultVehicle.value.displayName() == "Unspecified Vehicle" && vehicle.displayName() != "Unspecified Vehicle") {
+            settingsRepo.saveDefaultVehicle(vehicle)
+            _defaultVehicle.value = vehicle
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val videoFile = File(baseSession.videoFilePath)
+                _analysisState.value = AnalysisProgressState.Running(
+                    sessionId = sessionId,
+                    stepIndex = 1,
+                    message = "Extracting audio track & running FFT spectrum analysis..."
+                )
+
+                val thumbPath = baseSession.thumbnailPath
+                    ?: AudioAnalyzer.extractThumbnail(videoFile, sessionRepo.createThumbnailFile(sessionId))
+                val telemetry = AudioAnalyzer.analyzeVideoAudio(videoFile)
+
+                val withTelemetry = baseSession.copy(
+                    thumbnailPath = thumbPath,
+                    telemetry = telemetry
+                )
+                _sessions.value = sessionRepo.upsertSession(withTelemetry)
+
+                val apiKey = settingsRepo.getApiKey()
+                if (!useAi || apiKey.isBlank()) {
+                    _analysisState.value = AnalysisProgressState.Idle
+                    return@launch
+                }
+
+                _analysisState.value = AnalysisProgressState.Running(
+                    sessionId = sessionId,
+                    stepIndex = 2,
+                    message = "Uploading video & audio to Gemini..."
+                )
+
+                val uploaded = geminiClient.uploadVideoAndAwaitActive(
+                    videoFile = videoFile,
+                    apiKey = apiKey,
+                    onStage = { stageMsg ->
+                        val step = if (stageMsg.contains("Processing", ignoreCase = true)) 3 else 2
+                        _analysisState.value = AnalysisProgressState.Running(
+                            sessionId = sessionId,
+                            stepIndex = step,
+                            message = stageMsg
+                        )
+                    }
+                )
+
+                val model = settingsRepo.getSelectedModel()
+                _analysisState.value = AnalysisProgressState.Running(
+                    sessionId = sessionId,
+                    stepIndex = 4,
+                    message = "Analyzing audio & video frames with $model..."
+                )
+
+                val result = geminiClient.diagnose(
+                    uploadedFile = uploaded,
+                    vehicle = vehicle,
+                    context = context,
+                    telemetry = telemetry,
+                    apiKey = apiKey,
+                    model = model
+                )
+
+                val finalSession = (getSession(sessionId) ?: withTelemetry).copy(
+                    telemetry = telemetry,
+                    report = result.report,
+                    interactionId = result.interactionId,
+                    modelUsed = model
+                )
+                _sessions.value = sessionRepo.upsertSession(finalSession)
+                _analysisState.value = AnalysisProgressState.Idle
+            } catch (e: Exception) {
+                _analysisState.value = AnalysisProgressState.Error(
+                    sessionId = sessionId,
+                    message = e.message ?: "Diagnosis failed due to an unexpected error."
+                )
+            }
+        }
+    }
+
+    fun retryAiDiagnosis(sessionId: String) {
+        val session = getSession(sessionId) ?: return
+        startDiagnosis(
+            sessionId = sessionId,
+            vehicle = session.vehicle,
+            context = session.context,
+            useAi = true
+        )
+    }
+
+    fun clearAnalysisError() {
+        if (_analysisState.value is AnalysisProgressState.Error) {
+            _analysisState.value = AnalysisProgressState.Idle
+        }
+    }
+
+    fun toggleStepChecked(sessionId: String, stepNumber: Int) {
+        val session = getSession(sessionId) ?: return
+        val updatedSet = session.checkedSteps.toMutableSet().apply {
+            if (contains(stepNumber)) remove(stepNumber) else add(stepNumber)
+        }
+        _sessions.value = sessionRepo.upsertSession(session.copy(checkedSteps = updatedSet))
+    }
+
+    fun sendFollowUpQuestion(sessionId: String, question: String) {
+        val trimmed = question.trim()
+        if (trimmed.isEmpty()) return
+        val session = getSession(sessionId) ?: return
+        val interactionId = session.interactionId ?: return
+        val apiKey = settingsRepo.getApiKey()
+        if (apiKey.isBlank()) {
+            _chatError.value = "Add your Gemini API key in Settings to ask follow-up questions."
+            return
+        }
+
+        _chatError.value = null
+        _chatBusySessionId.value = sessionId
+
+        val userMsg = ChatMessage(
+            id = UUID.randomUUID().toString(),
+            role = "user",
+            text = trimmed,
+            timestampMs = System.currentTimeMillis()
+        )
+        val withUser = session.copy(chatMessages = session.chatMessages + userMsg)
+        _sessions.value = sessionRepo.upsertSession(withUser)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val model = session.modelUsed ?: settingsRepo.getSelectedModel()
+                val res = geminiClient.askFollowUp(
+                    previousInteractionId = interactionId,
+                    question = trimmed,
+                    apiKey = apiKey,
+                    model = model
+                )
+                val modelMsg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    role = "model",
+                    text = res.replyText,
+                    timestampMs = System.currentTimeMillis()
+                )
+                val latest = getSession(sessionId) ?: withUser
+                _sessions.value = sessionRepo.upsertSession(
+                    latest.copy(
+                        interactionId = res.interactionId,
+                        chatMessages = latest.chatMessages + modelMsg
+                    )
+                )
+            } catch (e: Exception) {
+                _chatError.value = e.message ?: "Unable to reach Gemini right now."
+            } finally {
+                _chatBusySessionId.value = null
+            }
+        }
+    }
+
+    fun deleteSession(sessionId: String) {
+        _sessions.value = sessionRepo.deleteSession(sessionId)
+    }
+
+    fun saveSettings(
+        apiKey: String,
+        model: String,
+        defaultVehicle: VehicleProfile,
+        verifyKey: Boolean
+    ) {
+        settingsRepo.saveApiKey(apiKey)
+        settingsRepo.saveSelectedModel(model)
+        settingsRepo.saveDefaultVehicle(defaultVehicle)
+
+        _hasApiKey.value = settingsRepo.hasApiKey()
+        _selectedModel.value = model
+        _defaultVehicle.value = defaultVehicle
+
+        if (!verifyKey) {
+            _keyTestState.value = KeyTestState.Idle
+            return
+        }
+        if (apiKey.isBlank()) {
+            _keyTestState.value = KeyTestState.Failure("Enter a Gemini API key to test.")
+            return
+        }
+        _keyTestState.value = KeyTestState.Testing
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = geminiClient.testApiKey(apiKey)
+            _keyTestState.value = result.fold(
+                onSuccess = { KeyTestState.Success },
+                onFailure = { KeyTestState.Failure(it.message ?: "Key verification failed") }
+            )
+        }
+    }
+
+    fun resetKeyTestState() {
+        _keyTestState.value = KeyTestState.Idle
+    }
+}

@@ -1,0 +1,476 @@
+package com.sonocar.app.network
+
+import com.sonocar.app.model.AcousticTelemetry
+import com.sonocar.app.model.CaptureContext
+import com.sonocar.app.model.DiagnosticReport
+import com.sonocar.app.model.VehicleProfile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
+
+data class UploadedGeminiFile(
+    val name: String,
+    val uri: String,
+    val mimeType: String
+)
+
+data class DiagnosisResult(
+    val interactionId: String,
+    val report: DiagnosticReport
+)
+
+data class FollowUpResult(
+    val interactionId: String,
+    val replyText: String
+)
+
+class GeminiDiagnosticClient {
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(180, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
+        .build()
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    suspend fun testApiKey(apiKey: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val trimmed = apiKey.trim()
+            require(trimmed.isNotEmpty()) { "API key cannot be empty." }
+            val request = Request.Builder()
+                .url("$BASE_URL/v1beta/models?pageSize=1")
+                .addHeader("x-goog-api-key", trimmed)
+                .get()
+                .build()
+            client.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val body = resp.body?.string().orEmpty()
+                    throw IllegalStateException("Key check failed (HTTP ${resp.code}): ${extractErrorMessage(body)}")
+                }
+            }
+        }
+    }
+
+    suspend fun uploadVideoAndAwaitActive(
+        videoFile: File,
+        apiKey: String,
+        onStage: (String) -> Unit
+    ): UploadedGeminiFile = withContext(Dispatchers.IO) {
+        val trimmedKey = apiKey.trim()
+        require(trimmedKey.isNotEmpty()) { "Gemini API key is missing." }
+        require(videoFile.exists() && videoFile.length() > 0L) { "Recorded video file is missing or empty." }
+
+        val mimeType = detectVideoMimeType(videoFile)
+        val numBytes = videoFile.length()
+
+        onStage("Starting resumable upload...")
+        val startBody = buildJsonObject {
+            putJsonObject("file") {
+                put("display_name", videoFile.name)
+            }
+        }.toString()
+
+        val startReq = Request.Builder()
+            .url("$BASE_URL/upload/v1beta/files")
+            .addHeader("x-goog-api-key", trimmedKey)
+            .addHeader("X-Goog-Upload-Protocol", "resumable")
+            .addHeader("X-Goog-Upload-Command", "start")
+            .addHeader("X-Goog-Upload-Header-Content-Length", numBytes.toString())
+            .addHeader("X-Goog-Upload-Header-Content-Type", mimeType)
+            .post(startBody.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val uploadUrl = client.newCall(startReq).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val body = resp.body?.string().orEmpty()
+                throw IllegalStateException("Failed to start upload (HTTP ${resp.code}): ${extractErrorMessage(body)}")
+            }
+            resp.header("x-goog-upload-url")
+                ?: resp.header("X-Goog-Upload-URL")
+                ?: throw IllegalStateException("Upload URL header missing from Gemini Files API response.")
+        }
+
+        onStage("Uploading video & audio (${formatMb(numBytes)})...")
+        val uploadReq = Request.Builder()
+            .url(uploadUrl)
+            .addHeader("X-Goog-Upload-Offset", "0")
+            .addHeader("X-Goog-Upload-Command", "upload, finalize")
+            .post(videoFile.asRequestBody(mimeType.toMediaType()))
+            .build()
+
+        val fileMeta = client.newCall(uploadReq).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Video upload failed (HTTP ${resp.code}): ${extractErrorMessage(body)}")
+            }
+            val root = json.parseToJsonElement(body).jsonObject
+            root["file"]?.jsonObject ?: throw IllegalStateException("Missing 'file' object in upload response.")
+        }
+
+        val fileName = fileMeta["name"]?.jsonPrimitive?.contentOrNull
+            ?: throw IllegalStateException("Missing file.name in upload response.")
+        var fileUri = fileMeta["uri"]?.jsonPrimitive?.contentOrNull
+            ?: throw IllegalStateException("Missing file.uri in upload response.")
+        var state = fileMeta["state"]?.jsonPrimitive?.contentOrNull ?: "PROCESSING"
+
+        onStage("Processing video frames & audio track...")
+        var attempts = 0
+        while (state != "ACTIVE") {
+            if (state == "FAILED") {
+                throw IllegalStateException("Gemini failed to process this video file.")
+            }
+            if (attempts >= 48) {
+                throw IllegalStateException("Timed out waiting for Gemini to process the video.")
+            }
+            delay(2500)
+            attempts++
+
+            val pollReq = Request.Builder()
+                .url("$BASE_URL/v1beta/$fileName")
+                .addHeader("x-goog-api-key", trimmedKey)
+                .get()
+                .build()
+
+            client.newCall(pollReq).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Failed checking file status (HTTP ${resp.code}): ${extractErrorMessage(body)}")
+                }
+                val polled = json.parseToJsonElement(body).jsonObject
+                state = polled["state"]?.jsonPrimitive?.contentOrNull ?: state
+                fileUri = polled["uri"]?.jsonPrimitive?.contentOrNull ?: fileUri
+            }
+        }
+
+        UploadedGeminiFile(name = fileName, uri = fileUri, mimeType = mimeType)
+    }
+
+    suspend fun diagnose(
+        uploadedFile: UploadedGeminiFile,
+        vehicle: VehicleProfile,
+        context: CaptureContext,
+        telemetry: AcousticTelemetry,
+        apiKey: String,
+        model: String
+    ): DiagnosisResult = withContext(Dispatchers.IO) {
+        val trimmedKey = apiKey.trim()
+        val prompt = buildDiagnosisPrompt(vehicle, context, telemetry)
+
+        val requestPayload = buildJsonObject {
+            put("model", model)
+            put("system_instruction", SYSTEM_INSTRUCTION)
+            putJsonArray("input") {
+                add(buildJsonObject {
+                    put("type", "video")
+                    put("uri", uploadedFile.uri)
+                    put("mime_type", uploadedFile.mimeType)
+                })
+                add(buildJsonObject {
+                    put("type", "text")
+                    put("text", prompt)
+                })
+            }
+            putJsonObject("response_format") {
+                put("type", "text")
+                put("mime_type", "application/json")
+                put("schema", buildDiagnosticReportSchema())
+            }
+        }.toString()
+
+        val req = Request.Builder()
+            .url("$BASE_URL/v1beta/interactions")
+            .addHeader("x-goog-api-key", trimmedKey)
+            .post(requestPayload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val body = client.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Diagnosis failed (HTTP ${resp.code}): ${extractErrorMessage(raw)}")
+            }
+            raw
+        }
+
+        val parsed = GeminiResponseParser.parseInteractionResponse(body)
+        val report = GeminiResponseParser.parseDiagnosticReport(parsed.text)
+        DiagnosisResult(interactionId = parsed.interactionId, report = report)
+    }
+
+    suspend fun askFollowUp(
+        previousInteractionId: String,
+        question: String,
+        apiKey: String,
+        model: String
+    ): FollowUpResult = withContext(Dispatchers.IO) {
+        val trimmedKey = apiKey.trim()
+        val requestPayload = buildJsonObject {
+            put("model", model)
+            put("previous_interaction_id", previousInteractionId)
+            put("system_instruction", FOLLOW_UP_SYSTEM_INSTRUCTION)
+            put("input", question.trim())
+        }.toString()
+
+        val req = Request.Builder()
+            .url("$BASE_URL/v1beta/interactions")
+            .addHeader("x-goog-api-key", trimmedKey)
+            .post(requestPayload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val body = client.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Follow-up failed (HTTP ${resp.code}): ${extractErrorMessage(raw)}")
+            }
+            raw
+        }
+
+        val parsed = GeminiResponseParser.parseInteractionResponse(body)
+        FollowUpResult(
+            interactionId = parsed.interactionId.ifBlank { previousInteractionId },
+            replyText = parsed.text
+        )
+    }
+
+    private fun buildDiagnosisPrompt(
+        vehicle: VehicleProfile,
+        context: CaptureContext,
+        telemetry: AcousticTelemetry
+    ): String {
+        val conditionsText = if (context.conditions.isEmpty()) {
+            "Not specified"
+        } else {
+            context.conditions.joinToString(", ") { it.label }
+        }
+        val peakEventsText = if (telemetry.peakEvents.isEmpty()) {
+            "None isolated"
+        } else {
+            telemetry.peakEvents.joinToString("; ") {
+                "${it.timestampSec}s (~${it.peakFreqHz.roundToInt()} Hz, ${(it.relativeIntensity * 100).roundToInt()}% rel)"
+            }
+        }
+        val cadenceText = if (telemetry.isRhythmic && telemetry.estimatedPulseHz != null) {
+            "Rhythmic at ${telemetry.estimatedPulseHz} Hz (~${telemetry.estimatedBpm?.roundToInt()} BPM)"
+        } else {
+            "Non-periodic / continuous"
+        }
+
+        return """
+            Analyze BOTH the video frames AND the audio track of this automotive recording to pinpoint the car noise and its likely root cause.
+
+            VEHICLE CONTEXT:
+            - Vehicle: ${vehicle.summaryLine()}
+            - Camera / Mic Placement: ${context.zone.label}
+            - Driving Conditions: $conditionsText
+            - Owner Notes: ${context.notes.ifBlank { "None provided" }}
+
+            ON-DEVICE MEASURED ACOUSTIC TELEMETRY (use as quantitative evidence alongside what you hear and see):
+            - Duration: ${(telemetry.durationMs / 1000.0)}s @ ${telemetry.sampleRateHz} Hz
+            - RMS Level: ${telemetry.rmsDbFs.roundToInt()} dBFS | Peak Level: ${telemetry.peakDbFs.roundToInt()} dBFS
+            - Dominant Peak Frequency: ${telemetry.dominantFrequencyHz} Hz
+            - Secondary Peak Frequency: ${telemetry.secondaryPeakHz?.let { "$it Hz" } ?: "None"}
+            - Spectral Centroid: ${telemetry.spectralCentroidHz} Hz
+            - Energy Distribution: Low (20-250 Hz) ${(telemetry.lowBandRatio * 100).roundToInt()}%, Mid (250-2000 Hz) ${(telemetry.midBandRatio * 100).roundToInt()}%, High (2-10 kHz) ${(telemetry.highBandRatio * 100).roundToInt()}%
+            - Temporal Cadence: $cadenceText
+            - Acoustic Character: ${telemetry.acousticCharacter}
+            - Notable Peak Timestamps: $peakEventsText
+
+            INSTRUCTIONS:
+            1. Listen closely to the audio track: identify pitch, tonal vs broadband vs metallic impulse character, cadence, and whether the sound changes with RPM, camera movement, or steering/braking.
+            2. Inspect the video frames carefully: identify what components are visible (serpentine belt, tensioner, pulleys, alternator, exhaust/heat shield, brake rotor/caliper, suspension/CV boot, dash warning lights, smoke/steam, fluid leaks, camera proximity changes).
+            3. Pinpoint the most likely physical source area and rank probable causes with honest likelihood percentages.
+            4. Reference specific timestamps in seconds (`timestamp_sec`) in `timeline_moments` where the noise spikes or where camera angle reveals the source.
+            5. Provide safe, practical step-by-step DIY verification checks (`troubleshooting_steps`) with explicit safety warnings (e.g., never touch moving belts/fans, use jack stands, let exhaust cool).
+            6. Set `urgency_level` conservatively if brake, steering, suspension, overheating, or severe internal engine knock (rod knock) symptoms are present.
+        """.trimIndent()
+    }
+
+    private fun buildDiagnosticReportSchema(): JsonObject = buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putString("headline", "Short 5-10 word diagnostic summary headline")
+            putJsonObject("urgency_level") {
+                put("type", "string")
+                putJsonArray("enum") {
+                    add(JsonPrimitive("SAFE_TO_DRIVE"))
+                    add(JsonPrimitive("SERVICE_SOON"))
+                    add(JsonPrimitive("DRIVE_WITH_CAUTION"))
+                    add(JsonPrimitive("DO_NOT_DRIVE"))
+                }
+            }
+            putString("driveability_verdict", "Clear 1-2 sentence safety & driveability recommendation")
+            putString("pinpointed_source_area", "Specific physical component/area pinpointed from audio + video cues")
+            putString("audio_summary", "Detailed analysis of the audio track (pitch, cadence, harmonics, changes over time)")
+            putStringArray("audio_characteristics", "Key acoustic tags such as '2.8 kHz high-pitched squeal', 'Matches engine RPM'")
+            putString("visual_summary", "Detailed observations from the video frames (components visible, wear, vibration, leaks, lighting)")
+            putStringArray("visual_observations", "Concrete bullet observations seen in the video frames")
+            putJsonObject("timeline_moments") {
+                put("type", "array")
+                putJsonObject("items") {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        put("timestamp_sec", buildJsonObject { put("type", "number") })
+                        putString("label", "Short 2-5 word chip label")
+                        putJsonObject("modality") {
+                            put("type", "string")
+                            putJsonArray("enum") {
+                                add(JsonPrimitive("audio"))
+                                add(JsonPrimitive("video"))
+                                add(JsonPrimitive("audio_and_video"))
+                            }
+                        }
+                        putString("detail", "What happens at this moment in audio and/or video")
+                    }
+                    put("required", JsonArray(listOf(
+                        JsonPrimitive("timestamp_sec"),
+                        JsonPrimitive("label"),
+                        JsonPrimitive("modality"),
+                        JsonPrimitive("detail")
+                    )))
+                }
+            }
+            putJsonObject("probable_causes") {
+                put("type", "array")
+                putJsonObject("items") {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        putString("name", "Suspected part or failure mode")
+                        putString("system", "Vehicle system (e.g. Accessory Drive, Brakes, Exhaust, Valvetrain)")
+                        put("likelihood_percent", buildJsonObject { put("type", "integer") })
+                        putString("explanation", "Why this causes the symptom")
+                        putString("audio_evidence", "Audio cues supporting this cause")
+                        putString("visual_evidence", "Video cues supporting or not ruling out this cause")
+                        putString("diy_cost_range", "Estimated parts cost e.g. $25–$60")
+                        putString("shop_cost_range", "Estimated repair shop total e.g. $180–$350")
+                        putString("difficulty", "Easy, Moderate, or Advanced")
+                    }
+                    put("required", JsonArray(listOf(
+                        JsonPrimitive("name"),
+                        JsonPrimitive("system"),
+                        JsonPrimitive("likelihood_percent"),
+                        JsonPrimitive("explanation"),
+                        JsonPrimitive("audio_evidence"),
+                        JsonPrimitive("visual_evidence"),
+                        JsonPrimitive("diy_cost_range"),
+                        JsonPrimitive("shop_cost_range"),
+                        JsonPrimitive("difficulty")
+                    )))
+                }
+            }
+            putJsonObject("troubleshooting_steps") {
+                put("type", "array")
+                putJsonObject("items") {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        put("step_number", buildJsonObject { put("type", "integer") })
+                        putString("title", "Short imperative check title")
+                        putString("instructions", "Clear practical inspection or test procedure")
+                        putString("if_confirmed", "What it means if this check reproduces/confirms the fault")
+                        putString("if_ruled_out", "Next move if this check passes cleanly")
+                        putString("safety_note", "Important safety precaution for this check")
+                    }
+                    put("required", JsonArray(listOf(
+                        JsonPrimitive("step_number"),
+                        JsonPrimitive("title"),
+                        JsonPrimitive("instructions"),
+                        JsonPrimitive("if_confirmed"),
+                        JsonPrimitive("if_ruled_out"),
+                        JsonPrimitive("safety_note")
+                    )))
+                }
+            }
+            putStringArray("follow_up_recording_tips", "What additional clip/angle would narrow down uncertainty")
+        }
+        put("required", JsonArray(listOf(
+            JsonPrimitive("headline"),
+            JsonPrimitive("urgency_level"),
+            JsonPrimitive("driveability_verdict"),
+            JsonPrimitive("pinpointed_source_area"),
+            JsonPrimitive("audio_summary"),
+            JsonPrimitive("audio_characteristics"),
+            JsonPrimitive("visual_summary"),
+            JsonPrimitive("visual_observations"),
+            JsonPrimitive("timeline_moments"),
+            JsonPrimitive("probable_causes"),
+            JsonPrimitive("troubleshooting_steps"),
+            JsonPrimitive("follow_up_recording_tips")
+        )))
+    }
+
+    private fun kotlinx.serialization.json.JsonObjectBuilder.putString(name: String, desc: String) {
+        putJsonObject(name) {
+            put("type", "string")
+            put("description", desc)
+        }
+    }
+
+    private fun kotlinx.serialization.json.JsonObjectBuilder.putStringArray(name: String, desc: String) {
+        putJsonObject(name) {
+            put("type", "array")
+            put("description", desc)
+            putJsonObject("items") { put("type", "string") }
+        }
+    }
+
+    private fun detectVideoMimeType(file: File): String {
+        return when (file.extension.lowercase()) {
+            "mov" -> "video/quicktime"
+            "webm" -> "video/webm"
+            "3gp" -> "video/3gpp"
+            "mkv" -> "video/x-matroska"
+            else -> "video/mp4"
+        }
+    }
+
+    private fun extractErrorMessage(raw: String): String {
+        if (raw.isBlank()) return "Empty response"
+        return runCatching {
+            val obj = json.parseToJsonElement(raw).jsonObject
+            obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull ?: raw.take(240)
+        }.getOrDefault(raw.take(240))
+    }
+
+    private fun formatMb(bytes: Long): String {
+        val mb = bytes / (1024.0 * 1024.0)
+        return String.format("%.1f MB", mb)
+    }
+
+    companion object {
+        private const val BASE_URL = "https://generativelanguage.googleapis.com"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        private val SYSTEM_INSTRUCTION = """
+            You are an ASE Master Automotive Technician and NVH (Noise, Vibration, Harshness) acoustic diagnostics specialist.
+            You diagnose car noises by jointly analyzing both the audio track (frequency, timbre, rhythm, harmonics, loudness changes)
+            and the video frames (visible engine/brake/suspension/exhaust components, belt wear, pulley wobble, fluid leaks, smoke, dash warning lights, camera distance/angle).
+            Cross-reference your audio/visual observations with the user's vehicle profile, capture zone, driving conditions, and the on-device FFT acoustic telemetry.
+            Be candid about uncertainty when visual coverage is partial, prioritize vehicle and personal safety, and recommend concrete, safe inspection steps.
+        """.trimIndent()
+
+        private val FOLLOW_UP_SYSTEM_INSTRUCTION = """
+            You are an ASE Master Automotive Technician continuing a diagnostic session for a vehicle noise video.
+            Answer the owner's follow-up question concisely and practically based on the video, audio, and diagnostic findings from earlier in this interaction.
+            Include clear safety warnings whenever inspecting under the hood, near belts/fans, or under a raised vehicle.
+        """.trimIndent()
+    }
+}

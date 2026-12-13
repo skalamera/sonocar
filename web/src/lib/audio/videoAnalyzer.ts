@@ -1,0 +1,127 @@
+import type { AcousticTelemetry } from "@/lib/models";
+import { analyzePcm } from "@/lib/audio/fft";
+
+const MAX_ANALYZE_SECONDS = 60;
+
+export interface VideoAnalysisPreview {
+  telemetry: AcousticTelemetry;
+  durationMs: number;
+  thumbnailDataUrl: string | null;
+}
+
+export async function extractVideoMetadataAndThumbnail(
+  file: Blob
+): Promise<{ durationMs: number; thumbnailDataUrl: string | null }> {
+  if (typeof document === "undefined") {
+    return { durationMs: 0, thumbnailDataUrl: null };
+  }
+
+  const url = URL.createObjectURL(file);
+  try {
+    const video = document.createElement("video");
+    video.preload = "metadata";
+    video.muted = true;
+    video.playsInline = true;
+    video.src = url;
+
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => resolve(), 6000);
+      video.onloadeddata = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error("Could not load video preview"));
+      };
+    });
+
+    const durationSec =
+      Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    const durationMs = Math.round(durationSec * 1000);
+
+    // Seek briefly for a representative frame
+    const seekTarget = durationSec > 1 ? 0.5 : 0;
+    if (seekTarget > 0) {
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(() => resolve(), 2500);
+        video.onseeked = () => {
+          window.clearTimeout(timer);
+          resolve();
+        };
+        try {
+          video.currentTime = seekTarget;
+        } catch {
+          window.clearTimeout(timer);
+          resolve();
+        }
+      });
+    }
+
+    let thumbnailDataUrl: string | null = null;
+    if (video.videoWidth > 0 && video.videoHeight > 0) {
+      const targetWidth = Math.min(320, video.videoWidth);
+      const targetHeight = Math.round(
+        (video.videoHeight / video.videoWidth) * targetWidth
+      );
+      const canvas = document.createElement("canvas");
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(video, 0, 0, targetWidth, targetHeight);
+        thumbnailDataUrl = canvas.toDataURL("image/jpeg", 0.8);
+      }
+    }
+
+    return { durationMs, thumbnailDataUrl };
+  } catch {
+    return { durationMs: 0, thumbnailDataUrl: null };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export async function analyzeVideoAudioInBrowser(
+  file: Blob
+): Promise<AcousticTelemetry> {
+  if (typeof window === "undefined") {
+    return analyzePcm(new Float32Array(0), 44100);
+  }
+
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext;
+
+  if (!AudioCtx) {
+    return analyzePcm(new Float32Array(0), 44100);
+  }
+
+  const ctx = new AudioCtx();
+  try {
+    const buffer = await file.arrayBuffer();
+    const audioBuffer = await ctx.decodeAudioData(buffer);
+
+    const sampleRate = audioBuffer.sampleRate;
+    const maxSamples = Math.min(
+      audioBuffer.length,
+      sampleRate * MAX_ANALYZE_SECONDS
+    );
+    const channels = audioBuffer.numberOfChannels;
+    const mono = new Float32Array(maxSamples);
+
+    for (let ch = 0; ch < channels; ch++) {
+      const channelData = audioBuffer.getChannelData(ch);
+      for (let i = 0; i < maxSamples; i++) {
+        mono[i] += channelData[i] / channels;
+      }
+    }
+
+    return analyzePcm(mono, sampleRate);
+  } catch {
+    return analyzePcm(new Float32Array(0), 44100);
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}

@@ -1,0 +1,1103 @@
+package com.sonocar.app.ui.screens
+
+import android.content.Intent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.sonocar.app.AnalysisProgressState
+import com.sonocar.app.model.AcousticTelemetry
+import com.sonocar.app.model.DiagnosticReport
+import com.sonocar.app.model.DiagnosticSession
+import com.sonocar.app.model.ProbableCause
+import com.sonocar.app.model.TimelineMoment
+import com.sonocar.app.model.TroubleshootingStep
+import com.sonocar.app.ui.components.CyanGradientButton
+import com.sonocar.app.ui.components.GlassCard
+import com.sonocar.app.ui.components.SectionEyebrow
+import com.sonocar.app.ui.components.SleekTextFieldColors
+import com.sonocar.app.ui.components.SpectrumChartCanvas
+import com.sonocar.app.ui.components.VideoPlayerCard
+import com.sonocar.app.ui.components.WaveformTimelineCanvas
+import com.sonocar.app.ui.components.formatSeconds
+import com.sonocar.app.ui.theme.AmberCaution
+import com.sonocar.app.ui.theme.CrimsonDanger
+import com.sonocar.app.ui.theme.CyanPrimary
+import com.sonocar.app.ui.theme.ElectricBlue
+import com.sonocar.app.ui.theme.EmeraldSafe
+import com.sonocar.app.ui.theme.GlassSurface
+import com.sonocar.app.ui.theme.GlassSurfaceElevated
+import com.sonocar.app.ui.theme.HairlineBorder
+import com.sonocar.app.ui.theme.OnCyan
+import com.sonocar.app.ui.theme.TextMuted
+import com.sonocar.app.ui.theme.TextPrimary
+import com.sonocar.app.ui.theme.TextSecondary
+import com.sonocar.app.ui.theme.VoidBlack
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ReportScreen(
+    session: DiagnosticSession,
+    hasApiKey: Boolean,
+    analysisState: AnalysisProgressState,
+    chatBusy: Boolean,
+    chatError: String?,
+    onBack: () -> Unit,
+    onRetryAi: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onToggleStep: (Int) -> Unit,
+    onSendChat: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val activeRun = (analysisState as? AnalysisProgressState.Running)?.takeIf { it.sessionId == session.id }
+    val thisError = (analysisState as? AnalysisProgressState.Error)?.takeIf { it.sessionId == session.id }
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var currentPosMs by remember { mutableLongStateOf(0L) }
+    var seekRequest by remember { mutableStateOf<Pair<Long, Double>?>(null) }
+
+    val triggerSeek: (Double) -> Unit = { sec ->
+        seekRequest = System.nanoTime() to sec
+    }
+
+    Scaffold(
+        containerColor = VoidBlack,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = VoidBlack),
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = TextPrimary)
+                    }
+                },
+                title = {
+                    Column {
+                        Text(
+                            text = session.vehicle.displayName(),
+                            color = TextPrimary,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = session.context.zone.label,
+                            color = CyanPrimary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                },
+                actions = {
+                    if (session.report != null) {
+                        IconButton(
+                            onClick = {
+                                val text = formatShareText(session)
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "SonoCar Diagnosis: ${session.report.headline}")
+                                    putExtra(Intent.EXTRA_TEXT, text)
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Share Diagnostic Report"))
+                            },
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(GlassSurfaceElevated.copy(alpha = 0.75f))
+                                .border(1.dp, HairlineBorder, CircleShape)
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = "Share Report", tint = CyanPrimary, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        if (activeRun != null) {
+            AnalysisPipelineView(
+                state = activeRun,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            )
+            return@Scaffold
+        }
+
+        val tabs = if (session.report != null) {
+            listOf("Diagnosis", "Audio & Video", "Troubleshoot", "Ask AI")
+        } else {
+            listOf("Acoustic Telemetry")
+        }
+
+        val safeTab = selectedTab.coerceIn(0, tabs.lastIndex)
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            if (thisError != null) {
+                item {
+                    ErrorBannerCard(
+                        message = thisError.message,
+                        onRetry = onRetryAi
+                    )
+                }
+            }
+
+            item {
+                VideoPlayerCard(
+                    videoPath = session.videoFilePath,
+                    seekRequest = seekRequest,
+                    onPositionChanged = { currentPosMs = it }
+                )
+            }
+
+            val timeline = session.report?.timelineMoments.orEmpty()
+            if (timeline.isNotEmpty()) {
+                item {
+                    TimelineMomentsStrip(
+                        moments = timeline,
+                        onSeek = triggerSeek
+                    )
+                }
+            }
+
+            session.report?.let { report ->
+                item {
+                    UrgencyHeaderBanner(report = report)
+                }
+            }
+
+            if (tabs.size > 1) {
+                item {
+                    SegmentedPillTabs(
+                        tabs = tabs,
+                        selectedIndex = safeTab,
+                        onSelect = { selectedTab = it }
+                    )
+                }
+            }
+
+            val report = session.report
+            if (report == null) {
+                item {
+                    OfflineUpgradeBanner(
+                        hasApiKey = hasApiKey,
+                        onRunAi = onRetryAi,
+                        onOpenSettings = onOpenSettings
+                    )
+                }
+                session.telemetry?.let { telemetry ->
+                    item {
+                        AcousticSectionContent(
+                            telemetry = telemetry,
+                            report = null,
+                            currentPosMs = currentPosMs,
+                            onSeekSeconds = triggerSeek
+                        )
+                    }
+                }
+            } else {
+                when (safeTab) {
+                    0 -> {
+                        if (report.probableCauses.isEmpty()) {
+                            item {
+                                Text("No probable causes returned.", color = TextSecondary)
+                            }
+                        } else {
+                            items(report.probableCauses) { cause ->
+                                ProbableCauseCard(cause = cause)
+                            }
+                        }
+                    }
+                    1 -> {
+                        item {
+                            val telemetry = session.telemetry
+                            if (telemetry != null) {
+                                AcousticSectionContent(
+                                    telemetry = telemetry,
+                                    report = report,
+                                    currentPosMs = currentPosMs,
+                                    onSeekSeconds = triggerSeek
+                                )
+                            } else {
+                                AiAudioVisualOnlyCard(report = report)
+                            }
+                        }
+                    }
+                    2 -> {
+                        if (report.troubleshootingSteps.isEmpty()) {
+                            item {
+                                Text("No troubleshooting steps provided.", color = TextSecondary)
+                            }
+                        } else {
+                            items(report.troubleshootingSteps, key = { it.stepNumber }) { step ->
+                                TroubleshootingStepCard(
+                                    step = step,
+                                    checked = session.checkedSteps.contains(step.stepNumber),
+                                    onToggle = { onToggleStep(step.stepNumber) }
+                                )
+                            }
+                        }
+                    }
+                    3 -> {
+                        item {
+                            AskMechanicSection(
+                                session = session,
+                                chatBusy = chatBusy,
+                                chatError = chatError,
+                                hasApiKey = hasApiKey,
+                                onSendChat = onSendChat,
+                                onOpenSettings = onOpenSettings
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SegmentedPillTabs(
+    tabs: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(GlassSurface)
+            .border(1.dp, HairlineBorder, RoundedCornerShape(16.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        tabs.forEachIndexed { idx, title ->
+            val selected = idx == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (selected) Brush.horizontalGradient(listOf(CyanPrimary, ElectricBlue))
+                        else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                    )
+                    .clickable { onSelect(idx) }
+                    .padding(vertical = 9.dp, horizontal = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) OnCyan else TextSecondary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalysisPipelineView(
+    state: AnalysisProgressState.Running,
+    modifier: Modifier = Modifier
+) {
+    val stages = listOf(
+        1 to "Extracting audio track & FFT spectrum",
+        2 to "Uploading video & audio to Gemini",
+        3 to "Processing video frames & audio",
+        4 to "Pinpointing car noise & repair steps"
+    )
+    Box(
+        modifier = modifier.padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        GlassCard(
+            cornerRadius = 24.dp,
+            accentBorder = true,
+            contentPadding = 22.dp
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(30.dp),
+                        color = CyanPrimary,
+                        strokeWidth = 3.dp
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text(
+                            text = "Analyzing Vehicle Clip",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CyanPrimary
+                        )
+                    }
+                }
+
+                stages.forEach { (idx, label) ->
+                    val done = state.stepIndex > idx
+                    val active = state.stepIndex == idx
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (done) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                            contentDescription = null,
+                            tint = when {
+                                done -> EmeraldSafe
+                                active -> CyanPrimary
+                                else -> TextMuted
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (done || active) TextPrimary else TextMuted,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorBannerCard(
+    message: String,
+    onRetry: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(CrimsonDanger.copy(alpha = 0.14f))
+            .border(1.dp, CrimsonDanger.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+            .padding(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = CrimsonDanger)
+            Spacer(Modifier.width(8.dp))
+            Text("AI Diagnosis Interrupted", color = CrimsonDanger, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(message, color = TextPrimary, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onRetry,
+            shape = RoundedCornerShape(12.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, CrimsonDanger)
+        ) {
+            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = TextPrimary)
+            Spacer(Modifier.width(6.dp))
+            Text("Retry AI Diagnosis", color = TextPrimary)
+        }
+    }
+}
+
+@Composable
+private fun OfflineUpgradeBanner(
+    hasApiKey: Boolean,
+    onRunAi: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    GlassCard(accentBorder = true) {
+        SectionEyebrow("ACOUSTIC-ONLY MODE")
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = if (hasApiKey) {
+                "Run Gemini AI diagnosis to inspect video frames alongside this audio spectrum and pinpoint the failing component."
+            } else {
+                "Add a Gemini API key in Settings to inspect the video frames and audio together for a mechanic-level diagnosis."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = TextPrimary
+        )
+        Spacer(Modifier.height(12.dp))
+        CyanGradientButton(
+            text = if (hasApiKey) "Run AI Video + Audio Diagnosis" else "Add Gemini API Key",
+            icon = Icons.Rounded.AutoAwesome,
+            onClick = if (hasApiKey) onRunAi else onOpenSettings
+        )
+    }
+}
+
+@Composable
+private fun TimelineMomentsStrip(
+    moments: List<TimelineMoment>,
+    onSeek: (Double) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionEyebrow("KEY MOMENTS · TAP TO JUMP")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            moments.forEach { moment ->
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(GlassSurfaceElevated)
+                        .border(1.dp, CyanPrimary.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                        .clickable { onSeek(moment.timestampSec) }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = CyanPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "${formatSeconds(moment.timestampSec)} · ${moment.label}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UrgencyHeaderBanner(report: DiagnosticReport) {
+    val uColor = urgencyColor(report.urgencyLevel)
+    GlassCard(
+        cornerRadius = 20.dp,
+        contentPadding = 16.dp,
+        modifier = Modifier.border(1.dp, uColor.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            UrgencyDotPill(report.urgencyLevel)
+            if (report.pinpointedSourceArea.isNotBlank()) {
+                Text(
+                    text = report.pinpointedSourceArea,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = CyanPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = report.headline,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = TextPrimary
+        )
+        if (report.driveabilityVerdict.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = report.driveabilityVerdict,
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProbableCauseCard(cause: ProbableCause) {
+    val pct = cause.likelihoodPercent.coerceIn(0, 100)
+    GlassCard(cornerRadius = 18.dp, contentPadding = 16.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = cause.system.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyanPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = cause.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(CyanPrimary.copy(alpha = 0.14f))
+                        .border(1.dp, CyanPrimary.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "$pct%",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = CyanPrimary
+                    )
+                }
+            }
+
+            // Sleek gradient likelihood bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(GlassSurfaceElevated)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(pct / 100f)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Brush.horizontalGradient(listOf(CyanPrimary, ElectricBlue)))
+                )
+            }
+
+            Text(
+                text = cause.explanation,
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextPrimary
+            )
+
+            if (cause.audioEvidence.isNotBlank()) {
+                EvidenceLine(label = "Audio Evidence", text = cause.audioEvidence, accent = CyanPrimary)
+            }
+            if (cause.visualEvidence.isNotBlank()) {
+                EvidenceLine(label = "Video Evidence", text = cause.visualEvidence, accent = ElectricBlue)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(GlassSurfaceElevated.copy(alpha = 0.7f))
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                CostStat("DIY Parts", cause.diyCostRange.ifBlank { "Varies" })
+                CostStat("Shop Est.", cause.shopCostRange.ifBlank { "Varies" })
+                CostStat("Difficulty", cause.difficulty.ifBlank { "Moderate" })
+            }
+        }
+    }
+}
+
+@Composable
+private fun EvidenceLine(label: String, text: String, accent: Color) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(GlassSurfaceElevated.copy(alpha = 0.55f))
+            .border(1.dp, HairlineBorder, RoundedCornerShape(12.dp))
+            .padding(10.dp)
+    ) {
+        Text(
+            text = label.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            color = accent,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary
+        )
+    }
+}
+
+@Composable
+private fun CostStat(title: String, value: String) {
+    Column {
+        Text(title, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+        Text(value, style = MaterialTheme.typography.labelMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun AcousticSectionContent(
+    telemetry: AcousticTelemetry,
+    report: DiagnosticReport?,
+    currentPosMs: Long,
+    onSeekSeconds: (Double) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        WaveformTimelineCanvas(
+            envelope = telemetry.waveformEnvelope,
+            peakEvents = telemetry.peakEvents,
+            durationMs = telemetry.durationMs,
+            currentPositionMs = currentPosMs,
+            onSeekSeconds = onSeekSeconds
+        )
+
+        SpectrumChartCanvas(
+            bands = telemetry.spectrumBands,
+            dominantFreqHz = telemetry.dominantFrequencyHz,
+            lowRatio = telemetry.lowBandRatio,
+            midRatio = telemetry.midBandRatio,
+            highRatio = telemetry.highBandRatio
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            MetricTile(
+                label = "Dominant Pitch",
+                value = "${telemetry.dominantFrequencyHz.roundToInt()} Hz",
+                sub = telemetry.secondaryPeakHz?.let { "2nd: ${it.roundToInt()} Hz" }
+                    ?: "Centroid: ${telemetry.spectralCentroidHz.roundToInt()} Hz",
+                modifier = Modifier.weight(1f)
+            )
+            MetricTile(
+                label = "Cadence",
+                value = if (telemetry.isRhythmic && telemetry.estimatedPulseHz != null) {
+                    "${telemetry.estimatedPulseHz} Hz"
+                } else {
+                    "Continuous"
+                },
+                sub = if (telemetry.isRhythmic && telemetry.estimatedBpm != null) {
+                    "~${telemetry.estimatedBpm.roundToInt()} pulses/min"
+                } else {
+                    "Peak ${telemetry.peakDbFs.roundToInt()} dBFS"
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        if (report != null) {
+            AiAudioVisualOnlyCard(report = report)
+        } else if (telemetry.localAcousticHints.isNotEmpty()) {
+            GlassCard {
+                SectionEyebrow("ON-DEVICE ACOUSTIC OBSERVATIONS")
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    telemetry.localAcousticHints.forEach { hint ->
+                        Text("• $hint", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricTile(
+    label: String,
+    value: String,
+    sub: String,
+    modifier: Modifier = Modifier
+) {
+    GlassCard(
+        modifier = modifier,
+        cornerRadius = 16.dp,
+        contentPadding = 12.dp
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+        Spacer(Modifier.height(3.dp))
+        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = TextPrimary)
+        Spacer(Modifier.height(2.dp))
+        Text(sub, style = MaterialTheme.typography.labelMedium, color = CyanPrimary)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiAudioVisualOnlyCard(report: DiagnosticReport) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        GlassCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("AI AUDIO ANALYSIS", style = MaterialTheme.typography.labelSmall, color = CyanPrimary, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(report.audioSummary, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+            if (report.audioCharacteristics.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    report.audioCharacteristics.forEach { tag ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(GlassSurfaceElevated)
+                                .border(1.dp, HairlineBorder, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(tag, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        }
+                    }
+                }
+            }
+        }
+
+        GlassCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Videocam, contentDescription = null, tint = ElectricBlue, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("AI VIDEO FRAME INSPECTION", style = MaterialTheme.typography.labelSmall, color = ElectricBlue, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(report.visualSummary, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+            if (report.visualObservations.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    report.visualObservations.forEach { obs ->
+                        Text("• $obs", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
+                }
+            }
+        }
+
+        if (report.followUpRecordingTips.isNotEmpty()) {
+            GlassCard {
+                SectionEyebrow("NEXT CLIP TO FILM FOR MORE CERTAINTY")
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    report.followUpRecordingTips.forEach { tip ->
+                        Text("• $tip", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TroubleshootingStepCard(
+    step: TroubleshootingStep,
+    checked: Boolean,
+    onToggle: () -> Unit
+) {
+    GlassCard(
+        modifier = Modifier
+            .clickable { onToggle() }
+            .then(
+                if (checked) Modifier.border(1.dp, EmeraldSafe.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+                else Modifier
+            ),
+        cornerRadius = 18.dp,
+        contentPadding = 14.dp
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = { onToggle() },
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = EmeraldSafe,
+                        uncheckedColor = TextMuted
+                    )
+                )
+                Spacer(Modifier.width(4.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "STEP ${step.stepNumber}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (checked) EmeraldSafe else CyanPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = step.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    )
+                }
+            }
+
+            Text(step.instructions, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+
+            if (step.safetyNote.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AmberCaution.copy(alpha = 0.12f))
+                        .border(1.dp, AmberCaution.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = AmberCaution, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(step.safetyNote, style = MaterialTheme.typography.bodySmall, color = AmberCaution)
+                }
+            }
+
+            if (step.ifConfirmed.isNotBlank()) {
+                EvidenceLine(label = "If Confirmed", text = step.ifConfirmed, accent = EmeraldSafe)
+            }
+            if (step.ifRuledOut.isNotBlank()) {
+                EvidenceLine(label = "If Ruled Out", text = step.ifRuledOut, accent = CyanPrimary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AskMechanicSection(
+    session: DiagnosticSession,
+    chatBusy: Boolean,
+    chatError: String?,
+    hasApiKey: Boolean,
+    onSendChat: (String) -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    var draft by remember { mutableStateOf("") }
+    val quickPrompts = listOf(
+        "Can I drive this safely for a few days?",
+        "What tools do I need to check this myself?",
+        "What happens if I ignore this noise?"
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!hasApiKey || session.interactionId.isNullOrBlank()) {
+            GlassCard {
+                Text(
+                    text = if (!hasApiKey) "Add a Gemini API key in Settings to chat with the AI mechanic."
+                    else "Follow-up chat requires an AI diagnosis session.",
+                    color = TextSecondary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (!hasApiKey) {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onOpenSettings,
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, CyanPrimary)
+                    ) {
+                        Text("Open Settings", color = CyanPrimary)
+                    }
+                }
+            }
+            return
+        }
+
+        if (session.chatMessages.isEmpty()) {
+            GlassCard(accentBorder = true) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Build, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Ask a Follow-Up Question", color = TextPrimary, fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        text = "Gemini still has the full context of your video, audio spectrum, and diagnosis.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    quickPrompts.forEach { q ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(GlassSurfaceElevated.copy(alpha = 0.75f))
+                                .border(1.dp, CyanPrimary.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                                .clickable(enabled = !chatBusy) { onSendChat(q) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(q, style = MaterialTheme.typography.bodySmall, color = CyanPrimary)
+                        }
+                    }
+                }
+            }
+        } else {
+            session.chatMessages.forEach { msg ->
+                val isUser = msg.role == "user"
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.9f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (isUser) CyanPrimary.copy(alpha = 0.14f)
+                                else GlassSurfaceElevated
+                            )
+                            .border(
+                                1.dp,
+                                if (isUser) CyanPrimary.copy(alpha = 0.42f) else HairlineBorder,
+                                RoundedCornerShape(16.dp)
+                            )
+                            .padding(12.dp)
+                    ) {
+                        Column {
+                            Text(
+                                text = if (isUser) "You" else "SonoCar Mechanic",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isUser) CyanPrimary else ElectricBlue,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(msg.text, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (chatError != null) {
+            Text(chatError, color = CrimsonDanger, style = MaterialTheme.typography.bodySmall)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(16.dp),
+                placeholder = { Text("Ask about tools, parts, safety...") },
+                singleLine = false,
+                maxLines = 3,
+                colors = SleekTextFieldColors()
+            )
+            Spacer(Modifier.width(8.dp))
+            IconButton(
+                onClick = {
+                    val q = draft.trim()
+                    if (q.isNotEmpty() && !chatBusy) {
+                        draft = ""
+                        onSendChat(q)
+                    }
+                },
+                enabled = draft.isNotBlank() && !chatBusy,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (draft.isNotBlank() && !chatBusy) Brush.linearGradient(listOf(CyanPrimary, ElectricBlue))
+                        else Brush.linearGradient(listOf(GlassSurfaceElevated, GlassSurfaceElevated))
+                    )
+            ) {
+                if (chatBusy) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = CyanPrimary)
+                } else {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = "Send",
+                        tint = if (draft.isNotBlank()) OnCyan else TextMuted
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatShareText(session: DiagnosticSession): String {
+    val report = session.report ?: return ""
+    return buildString {
+        appendLine("SonoCar Diagnostic Report")
+        appendLine("Vehicle: ${session.vehicle.summaryLine()}")
+        appendLine("Zone: ${session.context.zone.label}")
+        appendLine()
+        appendLine("${report.headline} [${report.urgencyLevel.label}]")
+        appendLine("Source Area: ${report.pinpointedSourceArea}")
+        appendLine("Verdict: ${report.driveabilityVerdict}")
+        appendLine()
+        appendLine("Audio Summary: ${report.audioSummary}")
+        appendLine("Visual Summary: ${report.visualSummary}")
+        appendLine()
+        appendLine("Probable Causes:")
+        report.probableCauses.forEach {
+            appendLine("- ${it.name} (${it.likelihoodPercent}%): ${it.explanation} [DIY: ${it.diyCostRange}, Shop: ${it.shopCostRange}]")
+        }
+        appendLine()
+        appendLine("Troubleshooting Steps:")
+        report.troubleshootingSteps.forEach {
+            appendLine("${it.stepNumber}. ${it.title}: ${it.instructions}")
+        }
+    }
+}

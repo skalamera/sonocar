@@ -1,0 +1,528 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  EMPTY_VEHICLE,
+  formatVehicleDisplayName,
+  type CaptureContext,
+  type DiagnosticReport,
+  type DiagnosticSession,
+  type GeminiModelId,
+  type RecordingZone,
+  type VehicleProfile,
+} from "@/lib/models";
+import {
+  analyzeVideoAudioInBrowser,
+  extractVideoMetadataAndThumbnail,
+} from "@/lib/audio/videoAnalyzer";
+import {
+  deleteSession,
+  getVideoBlob,
+  loadDefaultVehicle,
+  loadSelectedModel,
+  loadSessions,
+  saveDefaultVehicle,
+  saveSelectedModel,
+  saveSession,
+} from "@/lib/storage";
+import { HomeView } from "@/components/HomeView";
+import { ContextSetupView } from "@/components/ContextSetupView";
+import { ReportView, type AnalysisProgress } from "@/components/ReportView";
+import { SettingsView } from "@/components/SettingsView";
+import { LiveCameraModal } from "@/components/LiveCameraModal";
+
+type ViewRoute =
+  | { name: "home" }
+  | { name: "context"; sessionId: string; durationMs: number }
+  | { name: "report"; sessionId: string }
+  | { name: "settings" };
+
+function uploadBlobWithProgress(
+  uploadUrl: string,
+  blob: Blob,
+  onPercent: (pct: number) => void
+): Promise<{ name: string; uri: string; mimeType: string; state: string }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", uploadUrl);
+    xhr.setRequestHeader("X-Goog-Upload-Offset", "0");
+    xhr.setRequestHeader("X-Goog-Upload-Command", "upload, finalize");
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        onPercent(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new Error(`Direct upload failed (HTTP ${xhr.status}).`));
+        return;
+      }
+      try {
+        const parsed = JSON.parse(xhr.responseText) as {
+          file?: {
+            name?: string;
+            uri?: string;
+            mimeType?: string;
+            state?: string;
+          };
+        };
+        const file = parsed.file;
+        if (!file?.name || !file?.uri) {
+          reject(new Error("Upload response missing file metadata."));
+          return;
+        }
+        onPercent(100);
+        resolve({
+          name: file.name,
+          uri: file.uri,
+          mimeType: file.mimeType || blob.type || "video/mp4",
+          state: file.state || "PROCESSING",
+        });
+      } catch {
+        reject(new Error("Invalid JSON returned from Gemini upload endpoint."));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error("Network error uploading video."));
+    xhr.send(blob);
+  });
+}
+
+export function SonoCarApp({
+  initialAiConfigured,
+}: {
+  initialAiConfigured: boolean;
+}) {
+  const [route, setRoute] = useState<ViewRoute>({ name: "home" });
+  const [sessions, setSessions] = useState<DiagnosticSession[]>([]);
+  const [defaultVehicle, setDefaultVehicle] =
+    useState<VehicleProfile>(EMPTY_VEHICLE);
+  const [selectedModel, setSelectedModel] =
+    useState<GeminiModelId>("gemini-4-hydrogen");
+  const [aiConfigured, setAiConfigured] = useState(initialAiConfigured);
+
+  const [isImporting, setIsImporting] = useState(false);
+  const [liveCameraOpen, setLiveCameraOpen] = useState(false);
+  const [activeBlob, setActiveBlob] = useState<Blob | null>(null);
+  const [analysis, setAnalysis] = useState<AnalysisProgress>({ kind: "idle" });
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDefaultVehicle(loadDefaultVehicle());
+    setSelectedModel(loadSelectedModel());
+    loadSessions().then(setSessions);
+
+    fetch("/api/health")
+      .then((r) => r.json())
+      .then((data: { aiConfigured?: boolean }) => {
+        if (typeof data.aiConfigured === "boolean") {
+          setAiConfigured(data.aiConfigured);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const ingestVideoBlob = async (
+    blob: Blob,
+    fileName: string,
+    mimeType: string,
+    zone: RecordingZone = "ENGINE_BAY"
+  ) => {
+    setIsImporting(true);
+    try {
+      const id = crypto.randomUUID();
+      const meta = await extractVideoMetadataAndThumbnail(blob);
+      const session: DiagnosticSession = {
+        id,
+        createdAtMs: Date.now(),
+        fileName,
+        mimeType: mimeType || "video/mp4",
+        fileSizeBytes: blob.size,
+        thumbnailDataUrl: meta.thumbnailDataUrl,
+        vehicle: defaultVehicle,
+        context: { zone, conditions: [], notes: "" },
+        telemetry: null,
+        report: null,
+        interactionId: null,
+        modelUsed: null,
+        checkedSteps: [],
+        chatMessages: [],
+      };
+      const updated = await saveSession(session, blob);
+      setSessions(updated);
+      setActiveBlob(blob);
+      setRoute({
+        name: "context",
+        sessionId: id,
+        durationMs: meta.durationMs,
+      });
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
+  const openSession = async (session: DiagnosticSession) => {
+    const blob = await getVideoBlob(session.id);
+    setActiveBlob(blob);
+    setChatError(null);
+    if (!session.telemetry && !session.report) {
+      const meta = blob
+        ? await extractVideoMetadataAndThumbnail(blob)
+        : { durationMs: 0 };
+      setRoute({
+        name: "context",
+        sessionId: session.id,
+        durationMs: meta.durationMs,
+      });
+    } else {
+      setRoute({ name: "report", sessionId: session.id });
+    }
+  };
+
+  const runDiagnosis = async (
+    sessionId: string,
+    vehicle: VehicleProfile,
+    context: CaptureContext,
+    useAi: boolean
+  ) => {
+    const existing = sessions.find((s) => s.id === sessionId);
+    if (!existing) return;
+
+    const blob = activeBlob ?? (await getVideoBlob(sessionId));
+    const baseSession: DiagnosticSession = { ...existing, vehicle, context };
+    setSessions(await saveSession(baseSession));
+
+    if (
+      formatVehicleDisplayName(defaultVehicle) === "Unspecified Vehicle" &&
+      formatVehicleDisplayName(vehicle) !== "Unspecified Vehicle"
+    ) {
+      saveDefaultVehicle(vehicle);
+      setDefaultVehicle(vehicle);
+    }
+
+    setRoute({ name: "report", sessionId });
+
+    try {
+      setAnalysis({
+        kind: "running",
+        sessionId,
+        stepIndex: 1,
+        message: "Extracting audio waveform & FFT spectrum on-device...",
+      });
+
+      const telemetry =
+        existing.telemetry ??
+        (blob
+          ? await analyzeVideoAudioInBrowser(blob)
+          : await analyzeVideoAudioInBrowser(new Blob()));
+
+      const withTelemetry: DiagnosticSession = { ...baseSession, telemetry };
+      setSessions(await saveSession(withTelemetry));
+
+      if (!useAi || !aiConfigured) {
+        setAnalysis({ kind: "idle" });
+        return;
+      }
+
+      if (!blob) {
+        throw new Error("Video clip is no longer in browser storage.");
+      }
+
+      setAnalysis({
+        kind: "running",
+        sessionId,
+        stepIndex: 2,
+        message: "Starting direct upload to Gemini...",
+        uploadPercent: 0,
+      });
+
+      const initRes = await fetch("/api/upload/init", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          displayName: existing.fileName,
+          mimeType: existing.mimeType || blob.type || "video/mp4",
+          numBytes: blob.size,
+        }),
+      });
+      const initJson = (await initRes.json()) as {
+        uploadUrl?: string;
+        error?: string;
+      };
+      if (!initRes.ok || !initJson.uploadUrl) {
+        throw new Error(initJson.error || "Failed to initialize upload.");
+      }
+
+      setAnalysis({
+        kind: "running",
+        sessionId,
+        stepIndex: 2,
+        message: `Uploading clip (${(blob.size / (1024 * 1024)).toFixed(1)} MB)...`,
+        uploadPercent: 0,
+      });
+
+      const uploaded = await uploadBlobWithProgress(
+        initJson.uploadUrl,
+        blob,
+        (pct) => {
+          setAnalysis({
+            kind: "running",
+            sessionId,
+            stepIndex: 2,
+            message: `Uploading clip (${(blob.size / (1024 * 1024)).toFixed(1)} MB)...`,
+            uploadPercent: pct,
+          });
+        }
+      );
+
+      setAnalysis({
+        kind: "running",
+        sessionId,
+        stepIndex: 3,
+        message: "Processing video frames & audio track...",
+      });
+
+      let fileState = uploaded.state;
+      let fileUri = uploaded.uri;
+      let fileMime = uploaded.mimeType;
+      let attempts = 0;
+
+      while (fileState !== "ACTIVE") {
+        if (fileState === "FAILED") {
+          throw new Error("Gemini failed to process this video file.");
+        }
+        if (attempts >= 48) {
+          throw new Error("Timed out waiting for Gemini video processing.");
+        }
+        await new Promise((r) => setTimeout(r, 2500));
+        attempts++;
+
+        const statusRes = await fetch(
+          `/api/files/status?name=${encodeURIComponent(uploaded.name)}`
+        );
+        const statusJson = (await statusRes.json()) as {
+          state?: string;
+          uri?: string;
+          mimeType?: string;
+          error?: string;
+        };
+        if (!statusRes.ok) {
+          throw new Error(statusJson.error || "Failed checking file status.");
+        }
+        fileState = statusJson.state || fileState;
+        fileUri = statusJson.uri || fileUri;
+        fileMime = statusJson.mimeType || fileMime;
+      }
+
+      setAnalysis({
+        kind: "running",
+        sessionId,
+        stepIndex: 4,
+        message: `Pinpointing car noise with ${selectedModel}...`,
+      });
+
+      const diagRes = await fetch("/api/diagnose", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileUri,
+          mimeType: fileMime,
+          vehicle,
+          context,
+          telemetry,
+          model: selectedModel,
+        }),
+      });
+      const diagJson = (await diagRes.json()) as {
+        interactionId?: string;
+        report?: DiagnosticReport;
+        modelUsed?: string;
+        error?: string;
+      };
+      if (!diagRes.ok || !diagJson.report) {
+        throw new Error(diagJson.error || "Diagnosis request failed.");
+      }
+
+      const finalSession: DiagnosticSession = {
+        ...withTelemetry,
+        report: diagJson.report,
+        interactionId: diagJson.interactionId ?? null,
+        modelUsed: diagJson.modelUsed ?? selectedModel,
+      };
+      setSessions(await saveSession(finalSession));
+      setAnalysis({ kind: "idle" });
+    } catch (e) {
+      setAnalysis({
+        kind: "error",
+        sessionId,
+        message:
+          e instanceof Error ? e.message : "Diagnosis failed unexpectedly.",
+      });
+    }
+  };
+
+  const handleToggleStep = async (sessionId: string, stepNumber: number) => {
+    const session = sessions.find((s) => s.id === sessionId);
+    if (!session) return;
+    const exists = session.checkedSteps.includes(stepNumber);
+    const updatedSteps = exists
+      ? session.checkedSteps.filter((n) => n !== stepNumber)
+      : [...session.checkedSteps, stepNumber];
+    setSessions(
+      await saveSession({ ...session, checkedSteps: updatedSteps })
+    );
+  };
+
+  const handleSendChat = async (sessionId: string, question: string) => {
+    const session = sessions.find((s) => s.id === sessionId);
+    if (!session?.interactionId) return;
+    setChatError(null);
+    setChatBusy(true);
+
+    const userMsg = {
+      id: crypto.randomUUID(),
+      role: "user" as const,
+      text: question,
+      timestampMs: Date.now(),
+    };
+    const withUser: DiagnosticSession = {
+      ...session,
+      chatMessages: [...session.chatMessages, userMsg],
+    };
+    setSessions(await saveSession(withUser));
+
+    try {
+      const res = await fetch("/api/followup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          previousInteractionId: session.interactionId,
+          question,
+          model: session.modelUsed || selectedModel,
+        }),
+      });
+      const data = (await res.json()) as {
+        interactionId?: string;
+        replyText?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.replyText) {
+        throw new Error(data.error || "Unable to reach Gemini right now.");
+      }
+
+      const modelMsg = {
+        id: crypto.randomUUID(),
+        role: "model" as const,
+        text: data.replyText,
+        timestampMs: Date.now(),
+      };
+      setSessions(
+        await saveSession({
+          ...withUser,
+          interactionId: data.interactionId || withUser.interactionId,
+          chatMessages: [...withUser.chatMessages, modelMsg],
+        })
+      );
+    } catch (e) {
+      setChatError(
+        e instanceof Error ? e.message : "Failed sending follow-up question."
+      );
+    } finally {
+      setChatBusy(false);
+    }
+  };
+
+  const activeSession =
+    route.name === "context" || route.name === "report"
+      ? sessions.find((s) => s.id === route.sessionId) ?? null
+      : null;
+
+  return (
+    <>
+      {route.name === "home" && (
+        <HomeView
+          sessions={sessions}
+          aiConfigured={aiConfigured}
+          defaultVehicle={defaultVehicle}
+          isImporting={isImporting}
+          onSelectVideoFile={(file, zone) =>
+            ingestVideoBlob(file, file.name, file.type || "video/mp4", zone)
+          }
+          onOpenLiveCamera={() => setLiveCameraOpen(true)}
+          onOpenSession={openSession}
+          onDeleteSession={async (id) => {
+            setSessions(await deleteSession(id));
+          }}
+          onOpenSettings={() => setRoute({ name: "settings" })}
+        />
+      )}
+
+      {route.name === "context" && activeSession && (
+        <ContextSetupView
+          session={activeSession}
+          durationMs={route.durationMs}
+          aiConfigured={aiConfigured}
+          onBack={() => setRoute({ name: "home" })}
+          onStartAnalysis={(vehicle, context, useAi) =>
+            runDiagnosis(activeSession.id, vehicle, context, useAi)
+          }
+        />
+      )}
+
+      {route.name === "report" && activeSession && (
+        <ReportView
+          session={activeSession}
+          videoBlob={activeBlob}
+          aiConfigured={aiConfigured}
+          analysis={analysis}
+          chatBusy={chatBusy}
+          chatError={chatError}
+          onBack={() => {
+            if (analysis.kind === "error") setAnalysis({ kind: "idle" });
+            setRoute({ name: "home" });
+          }}
+          onRetryAi={() =>
+            runDiagnosis(
+              activeSession.id,
+              activeSession.vehicle,
+              activeSession.context,
+              true
+            )
+          }
+          onToggleStep={(stepNum) =>
+            handleToggleStep(activeSession.id, stepNum)
+          }
+          onSendChat={(q) => handleSendChat(activeSession.id, q)}
+        />
+      )}
+
+      {route.name === "settings" && (
+        <SettingsView
+          aiConfigured={aiConfigured}
+          initialModel={selectedModel}
+          initialVehicle={defaultVehicle}
+          onBack={() => setRoute({ name: "home" })}
+          onSave={(model, vehicle) => {
+            saveSelectedModel(model);
+            saveDefaultVehicle(vehicle);
+            setSelectedModel(model);
+            setDefaultVehicle(vehicle);
+          }}
+        />
+      )}
+
+      <LiveCameraModal
+        open={liveCameraOpen}
+        onClose={() => setLiveCameraOpen(false)}
+        onCaptured={(blob, mimeType, zone) => {
+          setLiveCameraOpen(false);
+          const ext = mimeType.includes("webm") ? "webm" : "mp4";
+          ingestVideoBlob(blob, `sonocar-live.${ext}`, mimeType, zone);
+        }}
+      />
+    </>
+  );
+}

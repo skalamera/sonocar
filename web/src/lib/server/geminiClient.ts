@@ -1,0 +1,417 @@
+import {
+  DRIVING_CONDITIONS,
+  RECORDING_ZONES,
+  formatVehicleSummaryLine,
+  type AcousticTelemetry,
+  type CaptureContext,
+  type DiagnosticReport,
+  type GeminiModelId,
+  type VehicleProfile,
+} from "@/lib/models";
+import {
+  parseDiagnosticReport,
+  parseInteractionResponse,
+} from "@/lib/server/geminiParser";
+
+const BASE_URL = "https://generativelanguage.googleapis.com";
+
+const ALLOWED_MODELS = new Set<GeminiModelId>([
+  "gemini-4-hydrogen",
+  "gemini-4-neon",
+]);
+
+const SYSTEM_INSTRUCTION = `You are an ASE Master Automotive Technician and NVH (Noise, Vibration, Harshness) acoustic diagnostics specialist.
+You diagnose car noises by jointly analyzing both the audio track (frequency, timbre, rhythm, harmonics, loudness changes)
+and the video frames (visible engine/brake/suspension/exhaust components, belt wear, pulley wobble, fluid leaks, smoke, dash warning lights, camera distance/angle).
+Cross-reference your audio/visual observations with the user's vehicle profile, capture zone, driving conditions, and the on-device FFT acoustic telemetry.
+Be candid about uncertainty when visual coverage is partial, prioritize vehicle and personal safety, and recommend concrete, safe inspection steps.`;
+
+const FOLLOW_UP_SYSTEM_INSTRUCTION = `You are an ASE Master Automotive Technician continuing a diagnostic session for a vehicle noise video.
+Answer the owner's follow-up question concisely and practically based on the video, audio, and diagnostic findings from earlier in this interaction.
+Include clear safety warnings whenever inspecting under the hood, near belts/fans, or under a raised vehicle.`;
+
+function requireApiKey(): string {
+  const key = process.env.GEMINI_API_KEY?.trim();
+  if (!key) {
+    throw new Error(
+      "Hosted GEMINI_API_KEY is not configured on the server."
+    );
+  }
+  return key;
+}
+
+export function sanitizeModel(model?: string | null): GeminiModelId {
+  if (model && ALLOWED_MODELS.has(model as GeminiModelId)) {
+    return model as GeminiModelId;
+  }
+  return "gemini-4-hydrogen";
+}
+
+function extractGoogleError(raw: string): string {
+  if (!raw.trim()) return "Empty error response";
+  try {
+    const parsed = JSON.parse(raw) as { error?: { message?: string } };
+    return parsed.error?.message || raw.slice(0, 240);
+  } catch {
+    return raw.slice(0, 240);
+  }
+}
+
+export async function startResumableUpload(params: {
+  displayName: string;
+  mimeType: string;
+  numBytes: number;
+}): Promise<{ uploadUrl: string }> {
+  const apiKey = requireApiKey();
+
+  const res = await fetch(`${BASE_URL}/upload/v1beta/files`, {
+    method: "POST",
+    headers: {
+      "x-goog-api-key": apiKey,
+      "X-Goog-Upload-Protocol": "resumable",
+      "X-Goog-Upload-Command": "start",
+      "X-Goog-Upload-Header-Content-Length": String(params.numBytes),
+      "X-Goog-Upload-Header-Content-Type": params.mimeType,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      file: { display_name: params.displayName },
+    }),
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(
+      `Failed to start Gemini upload (HTTP ${res.status}): ${extractGoogleError(text)}`
+    );
+  }
+
+  const uploadUrl =
+    res.headers.get("x-goog-upload-url") || res.headers.get("X-Goog-Upload-URL");
+  if (!uploadUrl) {
+    throw new Error("Missing x-goog-upload-url header from Gemini Files API.");
+  }
+
+  return { uploadUrl };
+}
+
+export async function getGeminiFileStatus(fileName: string): Promise<{
+  name: string;
+  uri: string;
+  mimeType: string;
+  state: string;
+}> {
+  const apiKey = requireApiKey();
+  if (!/^files\/[a-zA-Z0-9_-]+$/.test(fileName)) {
+    throw new Error("Invalid Gemini file name format.");
+  }
+
+  const res = await fetch(`${BASE_URL}/v1beta/${fileName}`, {
+    method: "GET",
+    headers: {
+      "x-goog-api-key": apiKey,
+    },
+  });
+
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(
+      `Failed checking file status (HTTP ${res.status}): ${extractGoogleError(text)}`
+    );
+  }
+
+  const data = JSON.parse(text) as {
+    name?: string;
+    uri?: string;
+    mimeType?: string;
+    state?: string;
+  };
+  return {
+    name: data.name ?? fileName,
+    uri: data.uri ?? "",
+    mimeType: data.mimeType ?? "video/mp4",
+    state: data.state ?? "PROCESSING",
+  };
+}
+
+export async function diagnoseVideo(params: {
+  fileUri: string;
+  mimeType: string;
+  vehicle: VehicleProfile;
+  context: CaptureContext;
+  telemetry: AcousticTelemetry;
+  model?: string | null;
+}): Promise<{
+  interactionId: string;
+  report: DiagnosticReport;
+  modelUsed: GeminiModelId;
+}> {
+  const apiKey = requireApiKey();
+  const model = sanitizeModel(params.model);
+
+  const zoneLabel =
+    RECORDING_ZONES.find((z) => z.id === params.context.zone)?.label ??
+    params.context.zone;
+  const conditionsText =
+    params.context.conditions.length > 0
+      ? params.context.conditions
+          .map(
+            (id) =>
+              DRIVING_CONDITIONS.find((c) => c.id === id)?.label ?? id
+          )
+          .join(", ")
+      : "Not specified";
+
+  const peakEventsText =
+    params.telemetry.peakEvents.length > 0
+      ? params.telemetry.peakEvents
+          .map(
+            (e) =>
+              `${e.timestamp_sec}s (~${Math.round(e.peak_freq_hz)} Hz, ${Math.round(e.relative_intensity * 100)}% rel)`
+          )
+          .join("; ")
+      : "None isolated";
+
+  const cadenceText =
+    params.telemetry.isRhythmic && params.telemetry.estimatedPulseHz !== null
+      ? `Rhythmic at ${params.telemetry.estimatedPulseHz} Hz (~${Math.round(params.telemetry.estimatedBpm ?? 0)} BPM)`
+      : "Non-periodic / continuous";
+
+  const prompt = `Analyze BOTH the video frames AND the audio track of this automotive recording to pinpoint the car noise and its likely root cause.
+
+VEHICLE CONTEXT:
+- Vehicle: ${formatVehicleSummaryLine(params.vehicle)}
+- Camera / Mic Placement: ${zoneLabel}
+- Driving Conditions: ${conditionsText}
+- Owner Notes: ${params.context.notes.trim() || "None provided"}
+
+ON-DEVICE MEASURED ACOUSTIC TELEMETRY (use as quantitative evidence alongside what you hear and see):
+- Duration: ${(params.telemetry.durationMs / 1000).toFixed(1)}s @ ${params.telemetry.sampleRateHz} Hz
+- RMS Level: ${Math.round(params.telemetry.rmsDbFs)} dBFS | Peak Level: ${Math.round(params.telemetry.peakDbFs)} dBFS
+- Dominant Peak Frequency: ${params.telemetry.dominantFrequencyHz} Hz
+- Secondary Peak Frequency: ${params.telemetry.secondaryPeakHz !== null ? `${params.telemetry.secondaryPeakHz} Hz` : "None"}
+- Spectral Centroid: ${params.telemetry.spectralCentroidHz} Hz
+- Energy Distribution: Low (20-250 Hz) ${Math.round(params.telemetry.lowBandRatio * 100)}%, Mid (250-2000 Hz) ${Math.round(params.telemetry.midBandRatio * 100)}%, High (2-10 kHz) ${Math.round(params.telemetry.highBandRatio * 100)}%
+- Temporal Cadence: ${cadenceText}
+- Acoustic Character: ${params.telemetry.acousticCharacter}
+- Notable Peak Timestamps: ${peakEventsText}
+
+INSTRUCTIONS:
+1. Listen closely to the audio track: identify pitch, tonal vs broadband vs metallic impulse character, cadence, and whether the sound changes with RPM, camera movement, or steering/braking.
+2. Inspect the video frames carefully: identify what components are visible (serpentine belt, tensioner, pulleys, alternator, exhaust/heat shield, brake rotor/caliper, suspension/CV boot, dash warning lights, smoke/steam, fluid leaks, camera proximity changes).
+3. Pinpoint the most likely physical source area and rank probable causes with honest likelihood percentages.
+4. Reference specific timestamps in seconds (\`timestamp_sec\`) in \`timeline_moments\` where the noise spikes or where camera angle reveals the source.
+5. Provide safe, practical step-by-step DIY verification checks (\`troubleshooting_steps\`) with explicit safety warnings (e.g., never touch moving belts/fans, use jack stands, let exhaust cool).
+6. Set \`urgency_level\` conservatively if brake, steering, suspension, overheating, or severe internal engine knock (rod knock) symptoms are present.`;
+
+  const res = await fetch(`${BASE_URL}/v1beta/interactions`, {
+    method: "POST",
+    headers: {
+      "x-goog-api-key": apiKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      system_instruction: SYSTEM_INSTRUCTION,
+      input: [
+        {
+          type: "video",
+          uri: params.fileUri,
+          mime_type: params.mimeType,
+        },
+        {
+          type: "text",
+          text: prompt,
+        },
+      ],
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: buildDiagnosticReportSchema(),
+      },
+    }),
+  });
+
+  const body = await res.text();
+  if (!res.ok) {
+    throw new Error(
+      `Diagnosis failed (HTTP ${res.status}): ${extractGoogleError(body)}`
+    );
+  }
+
+  const parsed = parseInteractionResponse(body);
+  const report = parseDiagnosticReport(parsed.text);
+  return {
+    interactionId: parsed.interactionId,
+    report,
+    modelUsed: model,
+  };
+}
+
+export async function askFollowUp(params: {
+  previousInteractionId: string;
+  question: string;
+  model?: string | null;
+}): Promise<{ interactionId: string; replyText: string }> {
+  const apiKey = requireApiKey();
+  const model = sanitizeModel(params.model);
+
+  const res = await fetch(`${BASE_URL}/v1beta/interactions`, {
+    method: "POST",
+    headers: {
+      "x-goog-api-key": apiKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      previous_interaction_id: params.previousInteractionId,
+      system_instruction: FOLLOW_UP_SYSTEM_INSTRUCTION,
+      input: params.question.trim(),
+    }),
+  });
+
+  const body = await res.text();
+  if (!res.ok) {
+    throw new Error(
+      `Follow-up failed (HTTP ${res.status}): ${extractGoogleError(body)}`
+    );
+  }
+
+  const parsed = parseInteractionResponse(body);
+  return {
+    interactionId: parsed.interactionId || params.previousInteractionId,
+    replyText: parsed.text,
+  };
+}
+
+function buildDiagnosticReportSchema() {
+  return {
+    type: "object",
+    properties: {
+      headline: {
+        type: "string",
+        description: "Short 5-10 word diagnostic summary headline",
+      },
+      urgency_level: {
+        type: "string",
+        enum: [
+          "SAFE_TO_DRIVE",
+          "SERVICE_SOON",
+          "DRIVE_WITH_CAUTION",
+          "DO_NOT_DRIVE",
+        ],
+      },
+      driveability_verdict: {
+        type: "string",
+        description: "Clear 1-2 sentence safety & driveability recommendation",
+      },
+      pinpointed_source_area: {
+        type: "string",
+        description:
+          "Specific physical component/area pinpointed from audio + video cues",
+      },
+      audio_summary: {
+        type: "string",
+        description:
+          "Detailed analysis of the audio track (pitch, cadence, harmonics, changes over time)",
+      },
+      audio_characteristics: {
+        type: "array",
+        items: { type: "string" },
+      },
+      visual_summary: {
+        type: "string",
+        description:
+          "Detailed observations from the video frames (components visible, wear, vibration, leaks, lighting)",
+      },
+      visual_observations: {
+        type: "array",
+        items: { type: "string" },
+      },
+      timeline_moments: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            timestamp_sec: { type: "number" },
+            label: { type: "string" },
+            modality: {
+              type: "string",
+              enum: ["audio", "video", "audio_and_video"],
+            },
+            detail: { type: "string" },
+          },
+          required: ["timestamp_sec", "label", "modality", "detail"],
+        },
+      },
+      probable_causes: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            system: { type: "string" },
+            likelihood_percent: { type: "integer" },
+            explanation: { type: "string" },
+            audio_evidence: { type: "string" },
+            visual_evidence: { type: "string" },
+            diy_cost_range: { type: "string" },
+            shop_cost_range: { type: "string" },
+            difficulty: { type: "string" },
+          },
+          required: [
+            "name",
+            "system",
+            "likelihood_percent",
+            "explanation",
+            "audio_evidence",
+            "visual_evidence",
+            "diy_cost_range",
+            "shop_cost_range",
+            "difficulty",
+          ],
+        },
+      },
+      troubleshooting_steps: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            step_number: { type: "integer" },
+            title: { type: "string" },
+            instructions: { type: "string" },
+            if_confirmed: { type: "string" },
+            if_ruled_out: { type: "string" },
+            safety_note: { type: "string" },
+          },
+          required: [
+            "step_number",
+            "title",
+            "instructions",
+            "if_confirmed",
+            "if_ruled_out",
+            "safety_note",
+          ],
+        },
+      },
+      follow_up_recording_tips: {
+        type: "array",
+        items: { type: "string" },
+      },
+    },
+    required: [
+      "headline",
+      "urgency_level",
+      "driveability_verdict",
+      "pinpointed_source_area",
+      "audio_summary",
+      "audio_characteristics",
+      "visual_summary",
+      "visual_observations",
+      "timeline_moments",
+      "probable_causes",
+      "troubleshooting_steps",
+      "follow_up_recording_tips",
+    ],
+  };
+}

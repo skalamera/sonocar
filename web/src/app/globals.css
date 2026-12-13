@@ -1,0 +1,78 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  accent-color: #00e5ff;
+
+  --void-black: #06090f;
+  --glass-surface: #0e141f;
+  --glass-elevated: #151e2e;
+  --hairline: #1e2b3e;
+  --cyan-primary: #00e5ff;
+  --electric-blue: #38bdf8;
+  --indigo-pulse: #818cf8;
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+}
+
+html,
+body {
+  background-color: var(--void-black);
+  color: var(--text-primary);
+  min-height: 100dvh;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Native <dialog> modal scroll containment (Modern Web Guidance) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(2, 6, 12, 0.78);
+  backdrop-filter: blur(8px);
+}
+
+.glass-card {
+  background: linear-gradient(
+    180deg,
+    rgba(21, 30, 46, 0.74) 0%,
+    rgba(14, 20, 31, 0.96) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.7);
+}
+
+.glass-card-accent {
+  background: linear-gradient(
+    180deg,
+    rgba(21, 30, 46, 0.78) 0%,
+    rgba(14, 20, 31, 0.98) 100%
+  );
+  border: 1px solid rgba(0, 229, 255, 0.34);
+  box-shadow: 0 16px 38px -14px rgba(0, 229, 255, 0.16);
+}
+
+.cyan-gradient-btn {
+  background: linear-gradient(90deg, #00e5ff 0%, #38bdf8 100%);
+  color: #02161e;
+}
+
+.cyan-gradient-btn:hover {
+  filter: brightness(1.06);
+}
+
+.cyan-gradient-btn:active {
+  transform: scale(0.99);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle outer cyan diagnostic ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,23 A31,31 0 1,1 53.99,23 Z"
+        android:strokeWidth="1.5"
+        android:strokeColor="#3300E5FF" />
+
+    <!-- Symmetrical electric-cyan acoustic waveform bars -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M31.5,48.5a2.5,2.5 0 0,1 5,0v11a2.5,2.5 0 0,1 -5,0z" />
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M41.5,40.5a2.5,2.5 0 0,1 5,0v27a2.5,2.5 0 0,1 -5,0z" />
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M51.5,33.5a2.5,2.5 0 0,1 5,0v41a2.5,2.5 0 0,1 -5,0z" />
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M61.5,40.5a2.5,2.5 0 0,1 5,0v27a2.5,2.5 0 0,1 -5,0z" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M71.5,48.5a2.5,2.5 0 0,1 5,0v11a2.5,2.5 0 0,1 -5,0z" />
+</vector>

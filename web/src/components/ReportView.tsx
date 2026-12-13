@@ -1,0 +1,896 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  AudioWaveform,
+  Check,
+  CheckCircle2,
+  Circle,
+  Play,
+  RefreshCw,
+  Send,
+  Share2,
+  Sparkles,
+  Video,
+  Wrench,
+} from "lucide-react";
+import {
+  RECORDING_ZONES,
+  URGENCY_LABELS,
+  formatVehicleDisplayName,
+  formatVehicleSummaryLine,
+  type AcousticTelemetry,
+  type DiagnosticReport,
+  type DiagnosticSession,
+} from "@/lib/models";
+import {
+  SpectrumChart,
+  WaveformTimeline,
+  formatSeconds,
+} from "@/components/AcousticVisualizers";
+import { urgencyBadgeClasses, urgencyDotClass } from "@/components/HomeView";
+
+export type AnalysisProgress =
+  | { kind: "idle" }
+  | {
+      kind: "running";
+      sessionId: string;
+      stepIndex: number;
+      message: string;
+      uploadPercent?: number;
+    }
+  | { kind: "error"; sessionId: string; message: string };
+
+export function ReportView({
+  session,
+  videoBlob,
+  aiConfigured,
+  analysis,
+  chatBusy,
+  chatError,
+  onBack,
+  onRetryAi,
+  onToggleStep,
+  onSendChat,
+}: {
+  session: DiagnosticSession;
+  videoBlob: Blob | null;
+  aiConfigured: boolean;
+  analysis: AnalysisProgress;
+  chatBusy: boolean;
+  chatError: string | null;
+  onBack: () => void;
+  onRetryAi: () => void;
+  onToggleStep: (stepNumber: number) => void;
+  onSendChat: (question: string) => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [currentPosMs, setCurrentPosMs] = useState(0);
+  const [activeTab, setActiveTab] = useState<number>(0);
+  const [copiedToast, setCopiedToast] = useState(false);
+
+  useEffect(() => {
+    if (!videoBlob) {
+      setVideoUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(videoBlob);
+    setVideoUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [videoBlob]);
+
+  const seekSeconds = (sec: number) => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.currentTime = Math.max(0, sec);
+    v.play().catch(() => {});
+  };
+
+  const activeRun =
+    analysis.kind === "running" && analysis.sessionId === session.id
+      ? analysis
+      : null;
+  const activeError =
+    analysis.kind === "error" && analysis.sessionId === session.id
+      ? analysis
+      : null;
+
+  const zoneLabel =
+    RECORDING_ZONES.find((z) => z.id === session.context.zone)?.label ??
+    session.context.zone;
+
+  const handleShare = async () => {
+    const text = formatShareText(session);
+    if (typeof navigator !== "undefined" && navigator.share) {
+      try {
+        await navigator.share({
+          title: `SonoCar Diagnosis: ${session.report?.headline ?? ""}`,
+          text,
+        });
+        return;
+      } catch {
+        // Fallback to clipboard
+      }
+    }
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      await navigator.clipboard.writeText(text).catch(() => {});
+      setCopiedToast(true);
+      window.setTimeout(() => setCopiedToast(false), 2200);
+    }
+  };
+
+  const tabs = session.report
+    ? ["Diagnosis", "Audio & Video", "Troubleshoot", "Ask AI"]
+    : ["Acoustic Telemetry"];
+  const safeTab = Math.min(activeTab, tabs.length - 1);
+
+  return (
+    <div className="min-h-[100dvh] bg-[#06090F] pb-12">
+      <div className="mx-auto max-w-lg px-4 pt-3">
+        <header className="mb-4 flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Back"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#1E2B3E] bg-[#0E141F] text-[#F8FAFC]"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="truncate text-base font-bold text-[#F8FAFC]">
+                {formatVehicleDisplayName(session.vehicle)}
+              </h1>
+              <p className="truncate text-xs text-[#00E5FF]">{zoneLabel}</p>
+            </div>
+          </div>
+
+          {session.report && (
+            <button
+              type="button"
+              onClick={handleShare}
+              aria-label="Share diagnostic report"
+              className="flex h-9 items-center gap-1.5 rounded-full border border-[#1E2B3E] bg-[#151E2E]/80 px-3 text-xs font-semibold text-[#00E5FF] hover:border-[#00E5FF]/50"
+            >
+              {copiedToast ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-[#10B981]" />
+                  <span className="text-[#10B981]">Copied</span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span>Share</span>
+                </>
+              )}
+            </button>
+          )}
+        </header>
+
+        {activeRun ? (
+          <AnalysisPipelineCard run={activeRun} />
+        ) : (
+          <div className="space-y-3.5">
+            {activeError && (
+              <div className="rounded-2xl border border-[#F43F5E]/50 bg-[#F43F5E]/15 p-4">
+                <div className="flex items-center gap-2 text-sm font-bold text-[#FDA4AF]">
+                  <AlertTriangle className="h-4 w-4 text-[#F43F5E]" />
+                  AI Diagnosis Interrupted
+                </div>
+                <p className="mt-1.5 text-xs text-[#F8FAFC]">
+                  {activeError.message}
+                </p>
+                <button
+                  type="button"
+                  onClick={onRetryAi}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-[#F43F5E] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#F43F5E]/20"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Retry AI Diagnosis
+                </button>
+              </div>
+            )}
+
+            {/* Video Player */}
+            <div className="overflow-hidden rounded-[18px] border border-[#1E2B3E] bg-[#0E141F]">
+              {videoUrl ? (
+                <video
+                  ref={videoRef}
+                  src={videoUrl}
+                  controls
+                  playsInline
+                  onTimeUpdate={(e) =>
+                    setCurrentPosMs(Math.round(e.currentTarget.currentTime * 1000))
+                  }
+                  className="aspect-video w-full bg-black object-contain"
+                />
+              ) : (
+                <div className="flex aspect-video w-full items-center justify-center text-sm text-[#94A3B8]">
+                  Video clip unavailable in browser storage
+                </div>
+              )}
+            </div>
+
+            {/* AI Timeline Chips */}
+            {session.report && session.report.timeline_moments.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <span className="h-3 w-[3px] rounded-full bg-[#00E5FF]" />
+                  <span className="text-[10.5px] font-bold tracking-[0.1em] text-[#94A3B8]">
+                    KEY MOMENTS · TAP TO JUMP
+                  </span>
+                </div>
+                <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
+                  {session.report.timeline_moments.map((m, idx) => (
+                    <button
+                      key={`${m.timestamp_sec}-${idx}`}
+                      type="button"
+                      onClick={() => seekSeconds(m.timestamp_sec)}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#00E5FF]/45 bg-[#151E2E] px-3 py-1.5 text-xs font-semibold text-[#F8FAFC] hover:border-[#00E5FF]"
+                    >
+                      <Play className="h-3 w-3 fill-[#00E5FF] text-[#00E5FF]" />
+                      {formatSeconds(m.timestamp_sec)} · {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Urgency Header Banner */}
+            {session.report && (
+              <div className="glass-card rounded-[20px] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold ${urgencyBadgeClasses(
+                      session.report.urgency_level
+                    )}`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${urgencyDotClass(
+                        session.report.urgency_level
+                      )}`}
+                    />
+                    {URGENCY_LABELS[session.report.urgency_level]}
+                  </span>
+                  {session.report.pinpointed_source_area && (
+                    <span className="text-xs font-semibold text-[#00E5FF]">
+                      {session.report.pinpointed_source_area}
+                    </span>
+                  )}
+                </div>
+                <h2 className="mt-2.5 text-xl font-bold text-[#F8FAFC]">
+                  {session.report.headline}
+                </h2>
+                {session.report.driveability_verdict && (
+                  <p className="mt-1.5 text-sm leading-relaxed text-[#94A3B8]">
+                    {session.report.driveability_verdict}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Segmented Pill Tabs */}
+            {tabs.length > 1 && (
+              <div className="grid grid-cols-4 gap-1 rounded-2xl border border-[#1E2B3E] bg-[#0E141F] p-1">
+                {tabs.map((title, idx) => {
+                  const selected = safeTab === idx;
+                  return (
+                    <button
+                      key={title}
+                      type="button"
+                      onClick={() => setActiveTab(idx)}
+                      className={`truncate rounded-xl px-1.5 py-2 text-xs transition ${
+                        selected
+                          ? "cyan-gradient-btn font-bold"
+                          : "font-medium text-[#94A3B8] hover:text-white"
+                      }`}
+                    >
+                      {title}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Tab Content */}
+            {!session.report ? (
+              <>
+                <div className="glass-card-accent rounded-2xl p-4">
+                  <div className="flex items-center gap-2">
+                    <span className="h-3 w-[3px] rounded-full bg-[#00E5FF]" />
+                    <span className="text-[10.5px] font-bold tracking-[0.1em] text-[#94A3B8]">
+                      ACOUSTIC-ONLY MODE
+                    </span>
+                  </div>
+                  <p className="mt-2 text-xs leading-relaxed text-[#F8FAFC]">
+                    {aiConfigured
+                      ? "Run Gemini AI diagnosis to inspect video frames alongside this audio spectrum and pinpoint the failing component."
+                      : "Hosted AI is unavailable because GEMINI_API_KEY is not configured on the server."}
+                  </p>
+                  {aiConfigured && (
+                    <button
+                      type="button"
+                      onClick={onRetryAi}
+                      className="cyan-gradient-btn mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-bold"
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      Run AI Video + Audio Diagnosis
+                    </button>
+                  )}
+                </div>
+
+                {session.telemetry && (
+                  <AcousticTabContent
+                    telemetry={session.telemetry}
+                    report={null}
+                    currentPosMs={currentPosMs}
+                    onSeekSeconds={seekSeconds}
+                  />
+                )}
+              </>
+            ) : (
+              <>
+                {safeTab === 0 && (
+                  <div className="space-y-3">
+                    {session.report.probable_causes.map((cause, idx) => (
+                      <div
+                        key={`${cause.name}-${idx}`}
+                        className="glass-card rounded-[18px] p-4"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[10.5px] font-bold tracking-[0.08em] text-[#00E5FF] uppercase">
+                              {cause.system}
+                            </p>
+                            <h3 className="mt-0.5 text-base font-bold text-[#F8FAFC]">
+                              {cause.name}
+                            </h3>
+                          </div>
+                          <span className="shrink-0 rounded-lg border border-[#00E5FF]/35 bg-[#00E5FF]/15 px-2.5 py-1 text-sm font-bold text-[#00E5FF]">
+                            {Math.min(100, Math.max(0, cause.likelihood_percent))}%
+                          </span>
+                        </div>
+
+                        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#151E2E]">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-[#00E5FF] to-[#38BDF8]"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.max(0, cause.likelihood_percent)
+                              )}%`,
+                            }}
+                          />
+                        </div>
+
+                        <p className="mt-3 text-sm leading-relaxed text-[#F8FAFC]">
+                          {cause.explanation}
+                        </p>
+
+                        {cause.audio_evidence && (
+                          <div className="mt-2.5 rounded-xl border border-[#1E2B3E] bg-[#151E2E]/60 p-2.5">
+                            <p className="text-[10px] font-bold tracking-wider text-[#00E5FF]">
+                              AUDIO EVIDENCE
+                            </p>
+                            <p className="mt-0.5 text-xs text-[#94A3B8]">
+                              {cause.audio_evidence}
+                            </p>
+                          </div>
+                        )}
+
+                        {cause.visual_evidence && (
+                          <div className="mt-2 rounded-xl border border-[#1E2B3E] bg-[#151E2E]/60 p-2.5">
+                            <p className="text-[10px] font-bold tracking-wider text-[#38BDF8]">
+                              VIDEO EVIDENCE
+                            </p>
+                            <p className="mt-0.5 text-xs text-[#94A3B8]">
+                              {cause.visual_evidence}
+                            </p>
+                          </div>
+                        )}
+
+                        <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl border border-[#1E2B3E] bg-[#151E2E]/75 px-3 py-2 text-xs">
+                          <div>
+                            <p className="text-[11px] text-[#64748B]">DIY Parts</p>
+                            <p className="font-semibold text-[#F8FAFC]">
+                              {cause.diy_cost_range || "Varies"}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[11px] text-[#64748B]">Shop Est.</p>
+                            <p className="font-semibold text-[#F8FAFC]">
+                              {cause.shop_cost_range || "Varies"}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[11px] text-[#64748B]">
+                              Difficulty
+                            </p>
+                            <p className="font-semibold text-[#F8FAFC]">
+                              {cause.difficulty || "Moderate"}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {safeTab === 1 &&
+                  (session.telemetry ? (
+                    <AcousticTabContent
+                      telemetry={session.telemetry}
+                      report={session.report}
+                      currentPosMs={currentPosMs}
+                      onSeekSeconds={seekSeconds}
+                    />
+                  ) : (
+                    <AiAudioVisualCards report={session.report} />
+                  ))}
+
+                {safeTab === 2 && (
+                  <div className="space-y-3">
+                    {session.report.troubleshooting_steps.map((step) => {
+                      const checked = session.checkedSteps.includes(
+                        step.step_number
+                      );
+                      return (
+                        <div
+                          key={step.step_number}
+                          className={`glass-card rounded-[18px] p-4 transition ${
+                            checked ? "border-[#10B981]/55" : ""
+                          }`}
+                        >
+                          <label className="flex cursor-pointer items-start gap-3">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => onToggleStep(step.step_number)}
+                              className="mt-1 h-4 w-4 shrink-0 rounded"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p
+                                className={`text-[10.5px] font-bold tracking-wider ${
+                                  checked ? "text-[#10B981]" : "text-[#00E5FF]"
+                                }`}
+                              >
+                                STEP {step.step_number}
+                              </p>
+                              <h3 className="text-base font-bold text-[#F8FAFC]">
+                                {step.title}
+                              </h3>
+                            </div>
+                          </label>
+
+                          <p className="mt-2.5 text-sm leading-relaxed text-[#F8FAFC]">
+                            {step.instructions}
+                          </p>
+
+                          {step.safety_note && (
+                            <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-[#FBBF24]/35 bg-[#FBBF24]/10 p-2.5 text-xs text-[#FBBF24]">
+                              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                              <span>{step.safety_note}</span>
+                            </div>
+                          )}
+
+                          {step.if_confirmed && (
+                            <div className="mt-2 rounded-xl border border-[#1E2B3E] bg-[#151E2E]/60 p-2.5">
+                              <p className="text-[10px] font-bold tracking-wider text-[#10B981]">
+                                IF CONFIRMED
+                              </p>
+                              <p className="mt-0.5 text-xs text-[#94A3B8]">
+                                {step.if_confirmed}
+                              </p>
+                            </div>
+                          )}
+
+                          {step.if_ruled_out && (
+                            <div className="mt-2 rounded-xl border border-[#1E2B3E] bg-[#151E2E]/60 p-2.5">
+                              <p className="text-[10px] font-bold tracking-wider text-[#00E5FF]">
+                                IF RULED OUT
+                              </p>
+                              <p className="mt-0.5 text-xs text-[#94A3B8]">
+                                {step.if_ruled_out}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {safeTab === 3 && (
+                  <AskMechanicTab
+                    session={session}
+                    chatBusy={chatBusy}
+                    chatError={chatError}
+                    aiConfigured={aiConfigured}
+                    onSendChat={onSendChat}
+                  />
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AnalysisPipelineCard({
+  run,
+}: {
+  run: Extract<AnalysisProgress, { kind: "running" }>;
+}) {
+  const stages = [
+    { idx: 1, label: "Extracting audio track & FFT spectrum" },
+    { idx: 2, label: "Uploading video & audio to Gemini" },
+    { idx: 3, label: "Processing video frames & audio" },
+    { idx: 4, label: "Pinpointing car noise & repair steps" },
+  ];
+
+  return (
+    <div className="glass-card-accent mt-8 rounded-3xl p-6">
+      <div className="flex items-center gap-3.5">
+        <div className="h-8 w-8 animate-spin rounded-full border-3 border-[#00E5FF]/25 border-t-[#00E5FF]" />
+        <div>
+          <h2 className="text-lg font-bold text-[#F8FAFC]">
+            Analyzing Vehicle Clip
+          </h2>
+          <p className="text-xs text-[#00E5FF]">{run.message}</p>
+        </div>
+      </div>
+
+      {typeof run.uploadPercent === "number" && run.stepIndex === 2 && (
+        <div className="mt-4">
+          <div className="h-2 w-full overflow-hidden rounded-full bg-[#151E2E]">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-[#00E5FF] to-[#38BDF8] transition-all duration-150"
+              style={{ width: `${run.uploadPercent}%` }}
+            />
+          </div>
+          <p className="mt-1 text-right text-[11px] font-semibold text-[#00E5FF]">
+            {run.uploadPercent}%
+          </p>
+        </div>
+      )}
+
+      <div className="mt-5 space-y-3">
+        {stages.map((s) => {
+          const done = run.stepIndex > s.idx;
+          const active = run.stepIndex === s.idx;
+          return (
+            <div key={s.idx} className="flex items-center gap-2.5 text-sm">
+              {done ? (
+                <CheckCircle2 className="h-5 w-5 shrink-0 text-[#10B981]" />
+              ) : (
+                <Circle
+                  className={`h-5 w-5 shrink-0 ${
+                    active ? "text-[#00E5FF]" : "text-[#64748B]"
+                  }`}
+                />
+              )}
+              <span
+                className={
+                  done || active
+                    ? active
+                      ? "font-semibold text-[#F8FAFC]"
+                      : "text-[#F8FAFC]"
+                    : "text-[#64748B]"
+                }
+              >
+                {s.label}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function AcousticTabContent({
+  telemetry,
+  report,
+  currentPosMs,
+  onSeekSeconds,
+}: {
+  telemetry: AcousticTelemetry;
+  report: DiagnosticReport | null;
+  currentPosMs: number;
+  onSeekSeconds: (sec: number) => void;
+}) {
+  return (
+    <div className="space-y-3">
+      <WaveformTimeline
+        envelope={telemetry.waveformEnvelope}
+        peakEvents={telemetry.peakEvents}
+        durationMs={telemetry.durationMs}
+        currentPositionMs={currentPosMs}
+        onSeekSeconds={onSeekSeconds}
+      />
+
+      <SpectrumChart
+        bands={telemetry.spectrumBands}
+        dominantFreqHz={telemetry.dominantFrequencyHz}
+        lowRatio={telemetry.lowBandRatio}
+        midRatio={telemetry.midBandRatio}
+        highRatio={telemetry.highBandRatio}
+      />
+
+      <div className="grid grid-cols-2 gap-2.5">
+        <div className="glass-card rounded-2xl p-3">
+          <p className="text-xs text-[#64748B]">Dominant Pitch</p>
+          <p className="mt-0.5 text-base font-bold text-[#F8FAFC]">
+            {Math.round(telemetry.dominantFrequencyHz)} Hz
+          </p>
+          <p className="mt-0.5 text-xs font-medium text-[#00E5FF]">
+            {telemetry.secondaryPeakHz !== null
+              ? `2nd: ${Math.round(telemetry.secondaryPeakHz)} Hz`
+              : `Centroid: ${Math.round(telemetry.spectralCentroidHz)} Hz`}
+          </p>
+        </div>
+
+        <div className="glass-card rounded-2xl p-3">
+          <p className="text-xs text-[#64748B]">Cadence</p>
+          <p className="mt-0.5 text-base font-bold text-[#F8FAFC]">
+            {telemetry.isRhythmic && telemetry.estimatedPulseHz !== null
+              ? `${telemetry.estimatedPulseHz} Hz`
+              : "Continuous"}
+          </p>
+          <p className="mt-0.5 text-xs font-medium text-[#00E5FF]">
+            {telemetry.isRhythmic && telemetry.estimatedBpm !== null
+              ? `~${Math.round(telemetry.estimatedBpm)} pulses/min`
+              : `Peak ${Math.round(telemetry.peakDbFs)} dBFS`}
+          </p>
+        </div>
+      </div>
+
+      {report ? (
+        <AiAudioVisualCards report={report} />
+      ) : (
+        telemetry.localAcousticHints.length > 0 && (
+          <div className="glass-card rounded-2xl p-4">
+            <div className="mb-2 flex items-center gap-2">
+              <span className="h-3 w-[3px] rounded-full bg-[#00E5FF]" />
+              <span className="text-[10.5px] font-bold tracking-[0.1em] text-[#94A3B8]">
+                ON-DEVICE ACOUSTIC OBSERVATIONS
+              </span>
+            </div>
+            <ul className="space-y-1.5 text-xs leading-relaxed text-[#F8FAFC]">
+              {telemetry.localAcousticHints.map((hint, i) => (
+                <li key={i}>• {hint}</li>
+              ))}
+            </ul>
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
+function AiAudioVisualCards({ report }: { report: DiagnosticReport }) {
+  return (
+    <div className="space-y-3">
+      <div className="glass-card rounded-2xl p-4">
+        <div className="flex items-center gap-2 text-[10.5px] font-bold tracking-[0.1em] text-[#00E5FF]">
+          <AudioWaveform className="h-4 w-4" />
+          AI AUDIO ANALYSIS
+        </div>
+        <p className="mt-2 text-sm leading-relaxed text-[#F8FAFC]">
+          {report.audio_summary}
+        </p>
+        {report.audio_characteristics.length > 0 && (
+          <div className="mt-2.5 flex flex-wrap gap-1.5">
+            {report.audio_characteristics.map((tag, i) => (
+              <span
+                key={i}
+                className="rounded-lg border border-[#1E2B3E] bg-[#151E2E] px-2.5 py-1 text-xs text-[#94A3B8]"
+              >
+                {tag}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="glass-card rounded-2xl p-4">
+        <div className="flex items-center gap-2 text-[10.5px] font-bold tracking-[0.1em] text-[#38BDF8]">
+          <Video className="h-4 w-4" />
+          AI VIDEO FRAME INSPECTION
+        </div>
+        <p className="mt-2 text-sm leading-relaxed text-[#F8FAFC]">
+          {report.visual_summary}
+        </p>
+        {report.visual_observations.length > 0 && (
+          <ul className="mt-2 space-y-1 text-xs text-[#94A3B8]">
+            {report.visual_observations.map((obs, i) => (
+              <li key={i}>• {obs}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {report.follow_up_recording_tips.length > 0 && (
+        <div className="glass-card rounded-2xl p-4">
+          <div className="mb-2 flex items-center gap-2">
+            <span className="h-3 w-[3px] rounded-full bg-[#00E5FF]" />
+            <span className="text-[10.5px] font-bold tracking-[0.1em] text-[#94A3B8]">
+              NEXT CLIP TO FILM FOR MORE CERTAINTY
+            </span>
+          </div>
+          <ul className="space-y-1 text-xs text-[#94A3B8]">
+            {report.follow_up_recording_tips.map((tip, i) => (
+              <li key={i}>• {tip}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AskMechanicTab({
+  session,
+  chatBusy,
+  chatError,
+  aiConfigured,
+  onSendChat,
+}: {
+  session: DiagnosticSession;
+  chatBusy: boolean;
+  chatError: string | null;
+  aiConfigured: boolean;
+  onSendChat: (question: string) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const quickPrompts = [
+    "Can I drive this safely for a few days?",
+    "What tools do I need to check this myself?",
+    "What happens if I ignore this noise?",
+  ];
+
+  if (!aiConfigured || !session.interactionId) {
+    return (
+      <div className="glass-card rounded-2xl p-4 text-xs text-[#94A3B8]">
+        Follow-up mechanic chat requires an active AI diagnosis session.
+      </div>
+    );
+  }
+
+  const submit = () => {
+    const q = draft.trim();
+    if (!q || chatBusy) return;
+    setDraft("");
+    onSendChat(q);
+  };
+
+  return (
+    <div className="space-y-3">
+      {session.chatMessages.length === 0 ? (
+        <div className="glass-card-accent rounded-2xl p-4">
+          <div className="flex items-center gap-2 text-sm font-bold text-[#F8FAFC]">
+            <Wrench className="h-4 w-4 text-[#00E5FF]" />
+            Ask a Follow-Up Question
+          </div>
+          <p className="mt-1 text-xs text-[#94A3B8]">
+            Gemini still has the full context of your video, audio spectrum,
+            and diagnosis.
+          </p>
+          <div className="mt-3 space-y-2">
+            {quickPrompts.map((q) => (
+              <button
+                key={q}
+                type="button"
+                disabled={chatBusy}
+                onClick={() => onSendChat(q)}
+                className="block w-full rounded-xl border border-[#00E5FF]/25 bg-[#151E2E]/75 px-3 py-2.5 text-left text-xs font-medium text-[#00E5FF] hover:border-[#00E5FF]/60"
+              >
+                {q}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {session.chatMessages.map((msg) => {
+            const isUser = msg.role === "user";
+            return (
+              <div
+                key={msg.id}
+                className={`flex ${isUser ? "justify-end" : "justify-start"}`}
+              >
+                <div
+                  className={`max-w-[90%] rounded-2xl border p-3 ${
+                    isUser
+                      ? "border-[#00E5FF]/40 bg-[#00E5FF]/15"
+                      : "border-[#1E2B3E] bg-[#151E2E]"
+                  }`}
+                >
+                  <p
+                    className={`text-[10.5px] font-bold ${
+                      isUser ? "text-[#00E5FF]" : "text-[#38BDF8]"
+                    }`}
+                  >
+                    {isUser ? "You" : "SonoCar Mechanic"}
+                  </p>
+                  <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-[#F8FAFC]">
+                    {msg.text}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {chatError && (
+        <p className="text-xs text-[#FDA4AF]">{chatError}</p>
+      )}
+
+      <div className="flex items-end gap-2">
+        <textarea
+          rows={1}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+          placeholder="Ask about tools, parts, safety..."
+          className="flex-1 resize-none rounded-2xl border border-[#1E2B3E] bg-[#151E2E]/75 px-3.5 py-3 text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#00E5FF] focus:outline-none"
+        />
+        <button
+          type="button"
+          disabled={!draft.trim() || chatBusy}
+          onClick={submit}
+          aria-label="Send message"
+          className="cyan-gradient-btn flex h-11 w-11 shrink-0 items-center justify-center rounded-full disabled:opacity-35"
+        >
+          {chatBusy ? (
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#02161E]/30 border-t-[#02161E]" />
+          ) : (
+            <Send className="h-4 w-4" />
+          )}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function formatShareText(session: DiagnosticSession): string {
+  const report = session.report;
+  if (!report) return "";
+  const zoneLabel =
+    RECORDING_ZONES.find((z) => z.id === session.context.zone)?.label ??
+    session.context.zone;
+  return [
+    "SonoCar Diagnostic Report",
+    `Vehicle: ${formatVehicleSummaryLine(session.vehicle)}`,
+    `Zone: ${zoneLabel}`,
+    "",
+    `${report.headline} [${URGENCY_LABELS[report.urgency_level]}]`,
+    `Source Area: ${report.pinpointed_source_area}`,
+    `Verdict: ${report.driveability_verdict}`,
+    "",
+    `Audio Summary: ${report.audio_summary}`,
+    `Visual Summary: ${report.visual_summary}`,
+    "",
+    "Probable Causes:",
+    ...report.probable_causes.map(
+      (c) =>
+        `- ${c.name} (${c.likelihood_percent}%): ${c.explanation} [DIY: ${c.diy_cost_range}, Shop: ${c.shop_cost_range}]`
+    ),
+    "",
+    "Troubleshooting Steps:",
+    ...report.troubleshooting_steps.map(
+      (s) => `${s.step_number}. ${s.title}: ${s.instructions}`
+    ),
+  ].join("\n");
+}
