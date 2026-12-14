@@ -52,10 +52,45 @@ class SessionRepository(context: Context) {
             runCatching { File(target.videoFilePath).delete() }
             target.filteredAudioPath?.let { path -> runCatching { File(path).delete() } }
             target.thumbnailPath?.let { path -> runCatching { File(path).delete() } }
+            target.extraAttachments.forEach { att ->
+                if (att.filePath.isNotBlank()) runCatching { File(att.filePath).delete() }
+            }
+            target.chatMessages.flatMap { it.attachments }.forEach { att ->
+                if (att.filePath.isNotBlank()) runCatching { File(att.filePath).delete() }
+            }
         }
         val remaining = existing.filterNot { it.id == sessionId }
         persistAtomic(remaining)
         remaining
+    }
+
+    fun importAttachmentUri(contentResolver: ContentResolver, uri: Uri, attachmentId: String): Triple<File, String, Boolean> {
+        val mime = contentResolver.getType(uri)?.lowercase().orEmpty()
+        var displayName = ""
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) displayName = cursor.getString(idx).orEmpty()
+                }
+            }
+        }
+        val nameExt = displayName.substringAfterLast('.', "").lowercase()
+        val isAudio = mime.startsWith("audio/") || nameExt in setOf("m4a", "mp3", "wav", "wave", "ogg", "oga", "opus", "flac", "aac", "amr", "weba")
+        val ext = when {
+            nameExt in setOf("mp4", "m4v", "mov", "mkv", "3gp", "webm", "m4a", "mp3", "wav", "ogg", "oga", "opus", "flac", "aac", "amr") -> nameExt
+            isAudio -> "m4a"
+            else -> "mp4"
+        }
+        recordingsDir.mkdirs()
+        val dest = File(recordingsDir, "att_$attachmentId.$ext")
+        contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(dest).use { output ->
+                input.copyTo(output, bufferSize = 64 * 1024)
+            }
+        } ?: throw IllegalStateException("Unable to read selected attachment file")
+        val finalName = displayName.ifBlank { "attachment.$ext" }
+        return Triple(dest, finalName, isAudio)
     }
 
     fun createRecordingFile(sessionId: String): File {

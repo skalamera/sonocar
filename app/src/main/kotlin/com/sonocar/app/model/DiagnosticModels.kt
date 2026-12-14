@@ -187,11 +187,23 @@ data class DiagnosticReport(
 )
 
 @Serializable
+data class MediaAttachment(
+    val id: String,
+    val fileName: String,
+    val filePath: String = "",
+    val mimeType: String,
+    val fileSizeBytes: Long,
+    val addedAtMs: Long,
+    val acousticSummary: String = ""
+)
+
+@Serializable
 data class ChatMessage(
     val id: String,
     val role: String,
     val text: String,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val attachments: List<MediaAttachment> = emptyList()
 )
 
 @Serializable
@@ -209,7 +221,9 @@ data class DiagnosticSession(
     val interactionId: String? = null,
     val modelUsed: String? = null,
     val checkedSteps: Set<Int> = emptySet(),
-    val chatMessages: List<ChatMessage> = emptyList()
+    val chatMessages: List<ChatMessage> = emptyList(),
+    val extraAttachments: List<MediaAttachment> = emptyList(),
+    val additionalNotes: List<String> = emptyList()
 ) {
     fun isAudioSession(): Boolean = isAudioOnly || isAudioFilePath(videoFilePath)
 }

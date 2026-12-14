@@ -1,8 +1,13 @@
 package com.sonocar.app.ui.screens
 
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import com.sonocar.app.report.ReportPdfGenerator
 import kotlinx.coroutines.Dispatchers
@@ -34,11 +39,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
@@ -113,12 +124,14 @@ fun ReportScreen(
     hasApiKey: Boolean,
     analysisState: AnalysisProgressState,
     chatBusy: Boolean,
+    chatStatusText: String?,
     chatError: String?,
     onBack: () -> Unit,
     onRetryAi: () -> Unit,
+    onReanalyze: (String, List<Uri>) -> Unit,
     onOpenSettings: () -> Unit,
     onToggleStep: (Int) -> Unit,
-    onSendChat: (String) -> Unit
+    onSendChat: (String, List<Uri>) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -293,6 +306,14 @@ fun ReportScreen(
                 item {
                     UrgencyHeaderBanner(report = report)
                 }
+                if (hasApiKey) {
+                    item {
+                        RefineDiagnosisCard(
+                            session = session,
+                            onReanalyze = onReanalyze
+                        )
+                    }
+                }
             }
 
             if (tabs.size > 1) {
@@ -373,6 +394,7 @@ fun ReportScreen(
                             AskMechanicSection(
                                 session = session,
                                 chatBusy = chatBusy,
+                                chatStatusText = chatStatusText,
                                 chatError = chatError,
                                 hasApiKey = hasApiKey,
                                 onSendChat = onSendChat,
@@ -1038,16 +1060,220 @@ private fun TroubleshootingStepCard(
     }
 }
 
+private fun resolveUriDisplayName(context: Context, uri: Uri): String {
+    var name = ""
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) name = cursor.getString(idx).orEmpty()
+            }
+        }
+    }
+    return name.ifBlank { uri.lastPathSegment ?: "media clip" }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RefineDiagnosisCard(
+    session: DiagnosticSession,
+    onReanalyze: (String, List<Uri>) -> Unit
+) {
+    val context = LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    var extraNotes by remember { mutableStateOf("") }
+    var queuedUris by remember { mutableStateOf<List<Pair<Uri, String>>>(emptyList()) }
+
+    val mediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val mapped = uris.map { u -> u to resolveUriDisplayName(context, u) }
+            queuedUris = queuedUris + mapped
+        }
+    }
+
+    val priorCount = session.extraAttachments.size + session.additionalNotes.size
+
+    GlassCard(cornerRadius = 18.dp, contentPadding = 14.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(CyanPrimary.copy(alpha = 0.14f))
+                            .border(1.dp, CyanPrimary.copy(alpha = 0.35f), RoundedCornerShape(9.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(17.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "Add Video, Audio, or Context & Re-Analyze",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = if (priorCount > 0) "$priorCount supplemental item(s) added · Tap to add more"
+                            else "Attach another angle, cold-start audio, or test results",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = TextSecondary
+                )
+            }
+
+            if (expanded) {
+                if (session.extraAttachments.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        session.extraAttachments.forEach { att ->
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(GlassSurfaceElevated)
+                                    .border(1.dp, HairlineBorder, RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (att.mimeType.startsWith("audio/")) Icons.Rounded.Mic else Icons.Rounded.Videocam,
+                                    contentDescription = null,
+                                    tint = CyanPrimary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = att.fileName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = extraNotes,
+                    onValueChange = { extraNotes = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    label = { Text("Additional observations or test results") },
+                    minLines = 2,
+                    maxLines = 4,
+                    colors = SleekTextFieldColors()
+                )
+
+                OutlinedButton(
+                    onClick = { mediaPicker.launch(arrayOf("video/*", "audio/*")) },
+                    shape = RoundedCornerShape(12.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, CyanPrimary.copy(alpha = 0.5f))
+                ) {
+                    Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add Video or Audio Files", color = CyanPrimary, style = MaterialTheme.typography.labelLarge)
+                }
+
+                if (queuedUris.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        queuedUris.forEachIndexed { idx, (_, label) ->
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(CyanPrimary.copy(alpha = 0.14f))
+                                    .border(1.dp, CyanPrimary.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Remove",
+                                    tint = TextSecondary,
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clickable {
+                                            queuedUris = queuedUris.filterIndexed { i, _ -> i != idx }
+                                        }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val canSubmit = extraNotes.isNotBlank() || queuedUris.isNotEmpty()
+                CyanGradientButton(
+                    text = "Re-Analyze with New Evidence",
+                    icon = Icons.Rounded.AutoAwesome,
+                    enabled = canSubmit,
+                    onClick = {
+                        val notesToSend = extraNotes.trim()
+                        val urisToSend = queuedUris.map { it.first }
+                        extraNotes = ""
+                        queuedUris = emptyList()
+                        expanded = false
+                        onReanalyze(notesToSend, urisToSend)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AskMechanicSection(
     session: DiagnosticSession,
     chatBusy: Boolean,
+    chatStatusText: String?,
     chatError: String?,
     hasApiKey: Boolean,
-    onSendChat: (String) -> Unit,
+    onSendChat: (String, List<Uri>) -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
+    var pendingAttachments by remember { mutableStateOf<List<Pair<Uri, String>>>(emptyList()) }
+    val chatPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val mapped = uris.map { u -> u to resolveUriDisplayName(context, u) }
+            pendingAttachments = pendingAttachments + mapped
+        }
+    }
     val quickPrompts = listOf(
         "Can I drive this safely for a few days?",
         "What tools do I need to check this myself?",
@@ -1085,50 +1311,83 @@ private fun AskMechanicSection(
                         Spacer(Modifier.width(8.dp))
                         Text("Ask a Follow-Up Question", color = TextPrimary, fontWeight = FontWeight.Bold)
                     }
-                    Text(
-                        text = if (session.isAudioSession()) {
-                            "Gemini still has the full context of your audio recording, FFT spectrum, and diagnosis."
-                        } else {
-                            "Gemini still has the full context of your video, audio spectrum, and diagnosis."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
-                    quickPrompts.forEach { q ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(GlassSurfaceElevated.copy(alpha = 0.75f))
-                                .border(1.dp, CyanPrimary.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-                                .clickable(enabled = !chatBusy) { onSendChat(q) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                        ) {
-                            Text(q, style = MaterialTheme.typography.bodySmall, color = CyanPrimary)
+                        Text(
+                            text = if (session.isAudioSession()) {
+                                "Gemini still has the full context of your audio recording, FFT spectrum, and diagnosis — and you can attach new audio or video clips right here."
+                            } else {
+                                "Gemini still has the full context of your video, audio spectrum, and diagnosis — and you can attach additional video or audio clips right here."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        quickPrompts.forEach { q ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(GlassSurfaceElevated.copy(alpha = 0.75f))
+                                    .border(1.dp, CyanPrimary.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                                    .clickable(enabled = !chatBusy) { onSendChat(q, emptyList()) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Text(q, style = MaterialTheme.typography.bodySmall, color = CyanPrimary)
+                            }
                         }
                     }
                 }
-            }
-        } else {
-            session.chatMessages.forEach { msg ->
-                val isUser = msg.role == "user"
-                if (isUser) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentAlignment = Alignment.CenterEnd
-                    ) {
+            } else {
+                session.chatMessages.forEach { msg ->
+                    val isUser = msg.role == "user"
+                    if (isUser) {
                         Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.84f)
-                                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 4.dp))
-                                .background(CyanPrimary.copy(alpha = 0.14f))
-                                .border(1.dp, CyanPrimary.copy(alpha = 0.38f), RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 4.dp))
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.CenterEnd
                         ) {
-                            Text(msg.text, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.84f)
+                                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 4.dp))
+                                    .background(CyanPrimary.copy(alpha = 0.14f))
+                                    .border(1.dp, CyanPrimary.copy(alpha = 0.38f), RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 4.dp))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (msg.attachments.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        msg.attachments.forEach { att ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(VoidBlack.copy(alpha = 0.65f))
+                                                    .border(1.dp, CyanPrimary.copy(alpha = 0.4f), RoundedCornerShape(999.dp))
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (att.mimeType.startsWith("audio/")) Icons.Rounded.Mic else Icons.Rounded.Videocam,
+                                                    contentDescription = null,
+                                                    tint = CyanPrimary,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(
+                                                    text = att.fileName,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = CyanPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Text(msg.text, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                            }
                         }
-                    }
-                } else {
+                    } else {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1178,7 +1437,11 @@ private fun AskMechanicSection(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = CyanPrimary)
                     Spacer(Modifier.width(10.dp))
-                    Text("SonoCar Mechanic is thinking...", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Text(
+                        text = chatStatusText ?: "SonoCar Mechanic is thinking...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
                 }
             }
         }
@@ -1187,16 +1450,71 @@ private fun AskMechanicSection(
             Text(chatError, color = CrimsonDanger, style = MaterialTheme.typography.bodySmall)
         }
 
+        if (pendingAttachments.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                pendingAttachments.forEachIndexed { idx, (_, label) ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(CyanPrimary.copy(alpha = 0.14f))
+                            .border(1.dp, CyanPrimary.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Remove attachment",
+                            tint = TextSecondary,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clickable {
+                                    pendingAttachments = pendingAttachments.filterIndexed { i, _ -> i != idx }
+                                }
+                        )
+                    }
+                }
+            }
+        }
+
+        val canSendChat = (draft.isNotBlank() || pendingAttachments.isNotEmpty()) && !chatBusy
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(
+                enabled = !chatBusy,
+                onClick = { chatPicker.launch(arrayOf("video/*", "audio/*")) },
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(GlassSurfaceElevated.copy(alpha = 0.75f))
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(14.dp))
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AttachFile,
+                    contentDescription = "Attach audio or video",
+                    tint = CyanPrimary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Spacer(Modifier.width(8.dp))
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(16.dp),
-                placeholder = { Text("Ask about tools, parts, safety...") },
+                placeholder = { Text("Ask or attach a follow-up clip...") },
                 singleLine = false,
                 maxLines = 3,
                 colors = SleekTextFieldColors()
@@ -1204,18 +1522,20 @@ private fun AskMechanicSection(
             Spacer(Modifier.width(8.dp))
             IconButton(
                 onClick = {
-                    val q = draft.trim()
-                    if (q.isNotEmpty() && !chatBusy) {
+                    if (canSendChat) {
+                        val q = draft.trim()
+                        val urisToSend = pendingAttachments.map { it.first }
                         draft = ""
-                        onSendChat(q)
+                        pendingAttachments = emptyList()
+                        onSendChat(q, urisToSend)
                     }
                 },
-                enabled = draft.isNotBlank() && !chatBusy,
+                enabled = canSendChat,
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
                     .background(
-                        if (draft.isNotBlank() && !chatBusy) Brush.linearGradient(listOf(CyanPrimary, ElectricBlue))
+                        if (canSendChat) Brush.linearGradient(listOf(CyanPrimary, ElectricBlue))
                         else Brush.linearGradient(listOf(GlassSurfaceElevated, GlassSurfaceElevated))
                     )
             ) {
@@ -1225,7 +1545,7 @@ private fun AskMechanicSection(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Send,
                         contentDescription = "Send",
-                        tint = if (draft.isNotBlank()) OnCyan else TextMuted
+                        tint = if (canSendChat) OnCyan else TextMuted
                     )
                 }
             }

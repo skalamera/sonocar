@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { EMPTY_VEHICLE, formatVehicleDisplayName, inferMediaMimeType } from "@/lib/models";
 import type {
   CaptureContext,
   DiagnosticReport,
   DiagnosticSession,
   GeminiModelId,
+  MediaAttachment,
   RecordingZone,
   VehicleProfile,
 } from "@/lib/models";
@@ -17,6 +18,7 @@ import {
 import {
   extractMonoPcmInBrowser,
   extractVideoMetadataAndThumbnail,
+  summarizeBlobAcoustics,
 } from "@/lib/audio/videoAnalyzer";
 import { analyzePcm } from "@/lib/audio/fft";
 import {
@@ -177,9 +179,11 @@ export function SonoCarApp({
   const [liveRecorderMode, setLiveRecorderMode] = useState<"video" | "audio">(
     "video"
   );
+  const liveCaptureCallbackRef = useRef<((file: File) => void) | null>(null);
   const [activeBlob, setActiveBlob] = useState<Blob | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisProgress>({ kind: "idle" });
   const [chatBusy, setChatBusy] = useState(false);
+  const [chatStatusText, setChatStatusText] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const [isStandalone, setIsStandalone] = useState(false);
   const [deferredInstallPrompt, setDeferredInstallPrompt] =
@@ -290,6 +294,242 @@ export function SonoCarApp({
     }
   };
 
+  const uploadFileToGemini = async (
+    targetBlob: Blob,
+    displayName: string,
+    mimeType: string,
+    labelPrefix: string,
+    onStage: (stage: "init" | "uploading" | "processing", msg: string, pct?: number) => void
+  ): Promise<{ fileUri: string; fileMime: string }> => {
+    onStage("init", `Starting upload for ${labelPrefix}...`, 0);
+
+    const initRes = await fetch("/api/upload/init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        displayName,
+        mimeType,
+        numBytes: targetBlob.size,
+      }),
+    });
+    const initJson = (await initRes.json()) as {
+      uploadUrl?: string;
+      error?: string;
+    };
+    if (!initRes.ok || !initJson.uploadUrl) {
+      throw new Error(initJson.error || "Failed to initialize upload.");
+    }
+
+    const sizeMbStr = (targetBlob.size / (1024 * 1024)).toFixed(1);
+    onStage("uploading", `Uploading ${labelPrefix} (${sizeMbStr} MB)...`, 0);
+
+    const uploaded = await uploadBlobWithProgress(
+      initJson.uploadUrl,
+      targetBlob,
+      (pct) => {
+        onStage("uploading", `Uploading ${labelPrefix} (${sizeMbStr} MB)...`, pct);
+      }
+    );
+
+    onStage("processing", `Processing ${labelPrefix}...`);
+
+    let fileState = uploaded.state;
+    let fileUri = uploaded.uri;
+    let fileMime = uploaded.mimeType;
+    let attempts = 0;
+
+    while (fileState !== "ACTIVE") {
+      if (fileState === "FAILED") {
+        throw new Error(`Gemini failed to process ${labelPrefix}.`);
+      }
+      if (attempts >= 48) {
+        throw new Error(`Timed out waiting for Gemini processing.`);
+      }
+      await new Promise((r) => setTimeout(r, 2500));
+      attempts++;
+
+      const statusRes = await fetch(
+        `/api/files/status?name=${encodeURIComponent(uploaded.name)}`
+      );
+      const statusJson = (await statusRes.json()) as {
+        state?: string;
+        uri?: string;
+        mimeType?: string;
+        error?: string;
+      };
+      if (!statusRes.ok) {
+        throw new Error(statusJson.error || "Failed checking file status.");
+      }
+      fileState = statusJson.state || fileState;
+      fileUri = statusJson.uri || fileUri;
+      fileMime = statusJson.mimeType || fileMime;
+    }
+
+    return { fileUri, fileMime };
+  };
+
+  const handleReanalyze = async (
+    sessionId: string,
+    additionalContext: string,
+    files: File[]
+  ) => {
+    const existing = sessions.find((s) => s.id === sessionId);
+    if (!existing || !aiConfigured) return;
+
+    const trimmedContext = additionalContext.trim();
+    if (!trimmedContext && files.length === 0) return;
+
+    try {
+      const uploadedAttachments: Array<{
+        meta: MediaAttachment;
+        uri: string;
+        mimeType: string;
+      }> = [];
+
+      if (files.length > 0) {
+        setAnalysis({
+          kind: "running",
+          sessionId,
+          stepIndex: 1,
+          message: `Analyzing ${files.length} new recording(s) on-device...`,
+        });
+
+        for (let idx = 0; idx < files.length; idx++) {
+          const f = files[idx];
+          const resolvedMime = inferMediaMimeType(f.name, f.type);
+          const acousticSummary = await summarizeBlobAcoustics(f);
+          const uploaded = await uploadFileToGemini(
+            f,
+            f.name,
+            resolvedMime,
+            files.length > 1 ? `clip ${idx + 1}/${files.length}` : f.name,
+            (stage, msg, pct) => {
+              setAnalysis({
+                kind: "running",
+                sessionId,
+                stepIndex: stage === "processing" ? 3 : 2,
+                message: msg,
+                uploadPercent: pct,
+              });
+            }
+          );
+          uploadedAttachments.push({
+            uri: uploaded.fileUri,
+            mimeType: uploaded.fileMime || resolvedMime,
+            meta: {
+              id: crypto.randomUUID(),
+              fileName: f.name,
+              mimeType: resolvedMime,
+              fileSizeBytes: f.size,
+              addedAtMs: Date.now(),
+              acousticSummary: acousticSummary || undefined,
+            },
+          });
+        }
+      }
+
+      // If no previous interaction ID, re-upload primary media so Gemini still has full context
+      let primaryMedia: { uri: string; mimeType: string; fileName: string } | null =
+        null;
+      if (!existing.interactionId) {
+        const blob = activeBlob ?? (await getVideoBlob(sessionId));
+        if (blob) {
+          const pMime = inferMediaMimeType(
+            existing.fileName,
+            existing.mimeType || blob.type
+          );
+          const up = await uploadFileToGemini(
+            blob,
+            existing.fileName,
+            pMime,
+            "original recording",
+            (stage, msg, pct) => {
+              setAnalysis({
+                kind: "running",
+                sessionId,
+                stepIndex: stage === "processing" ? 3 : 2,
+                message: msg,
+                uploadPercent: pct,
+              });
+            }
+          );
+          primaryMedia = {
+            uri: up.fileUri,
+            mimeType: up.fileMime || pMime,
+            fileName: existing.fileName,
+          };
+        }
+      }
+
+      const model = existing.modelUsed || selectedModel;
+      setAnalysis({
+        kind: "running",
+        sessionId,
+        stepIndex: 4,
+        message: `Refining diagnosis with ${model}...`,
+      });
+
+      const priorSummary = existing.report
+        ? `${existing.report.headline} (${existing.report.pinpointed_source_area}): ${existing.report.driveability_verdict}`
+        : "";
+
+      const res = await fetch("/api/reanalyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          previousInteractionId: existing.interactionId,
+          primaryMedia,
+          additionalMedia: uploadedAttachments.map((u) => ({
+            uri: u.uri,
+            mimeType: u.mimeType,
+            fileName: u.meta.fileName,
+            acousticSummary: u.meta.acousticSummary,
+          })),
+          additionalContext: trimmedContext,
+          priorSummary,
+          vehicle: existing.vehicle,
+          context: existing.context,
+          telemetry: existing.telemetry,
+          model,
+        }),
+      });
+      const json = (await res.json()) as {
+        interactionId?: string;
+        report?: DiagnosticReport;
+        modelUsed?: string;
+        error?: string;
+      };
+      if (!res.ok || !json.report) {
+        throw new Error(json.error || "Re-analysis failed.");
+      }
+
+      const nextNotes = trimmedContext
+        ? [...(existing.additionalNotes ?? []), trimmedContext]
+        : existing.additionalNotes ?? [];
+      const nextExtras = [
+        ...(existing.extraAttachments ?? []),
+        ...uploadedAttachments.map((u) => u.meta),
+      ];
+
+      const updatedSession: DiagnosticSession = {
+        ...existing,
+        report: json.report,
+        interactionId: json.interactionId ?? existing.interactionId,
+        modelUsed: json.modelUsed ?? model,
+        extraAttachments: nextExtras,
+        additionalNotes: nextNotes,
+      };
+      setSessions(await saveSession(updatedSession));
+      setAnalysis({ kind: "idle" });
+    } catch (e) {
+      setAnalysis({
+        kind: "error",
+        sessionId,
+        message: e instanceof Error ? e.message : "Re-analysis failed.",
+      });
+    }
+  };
+
   const runDiagnosis = async (
     sessionId: string,
     vehicle: VehicleProfile,
@@ -368,122 +608,42 @@ export function SonoCarApp({
         throw new Error("Video clip is no longer in browser storage.");
       }
 
-      const uploadAndAwaitFile = async (
-        targetBlob: Blob,
-        displayName: string,
-        mimeType: string,
-        labelPrefix: string
-      ) => {
-        setAnalysis({
-          kind: "running",
-          sessionId,
-          stepIndex: 2,
-          message: `Starting upload for ${labelPrefix}...`,
-          uploadPercent: 0,
-        });
-
-        const initRes = await fetch("/api/upload/init", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            displayName,
-            mimeType,
-            numBytes: targetBlob.size,
-          }),
-        });
-        const initJson = (await initRes.json()) as {
-          uploadUrl?: string;
-          error?: string;
-        };
-        if (!initRes.ok || !initJson.uploadUrl) {
-          throw new Error(initJson.error || "Failed to initialize upload.");
-        }
-
-        const sizeMbStr = (targetBlob.size / (1024 * 1024)).toFixed(1);
-        setAnalysis({
-          kind: "running",
-          sessionId,
-          stepIndex: 2,
-          message: `Uploading ${labelPrefix} (${sizeMbStr} MB)...`,
-          uploadPercent: 0,
-        });
-
-        const uploaded = await uploadBlobWithProgress(
-          initJson.uploadUrl,
-          targetBlob,
-          (pct) => {
-            setAnalysis({
-              kind: "running",
-              sessionId,
-              stepIndex: 2,
-              message: `Uploading ${labelPrefix} (${sizeMbStr} MB)...`,
-              uploadPercent: pct,
-            });
-          }
-        );
-
-        setAnalysis({
-          kind: "running",
-          sessionId,
-          stepIndex: 3,
-          message: `Processing ${labelPrefix}...`,
-        });
-
-        let fileState = uploaded.state;
-        let fileUri = uploaded.uri;
-        let fileMime = uploaded.mimeType;
-        let attempts = 0;
-
-        while (fileState !== "ACTIVE") {
-          if (fileState === "FAILED") {
-            throw new Error(`Gemini failed to process ${labelPrefix}.`);
-          }
-          if (attempts >= 48) {
-            throw new Error(`Timed out waiting for Gemini processing.`);
-          }
-          await new Promise((r) => setTimeout(r, 2500));
-          attempts++;
-
-          const statusRes = await fetch(
-            `/api/files/status?name=${encodeURIComponent(uploaded.name)}`
-          );
-          const statusJson = (await statusRes.json()) as {
-            state?: string;
-            uri?: string;
-            mimeType?: string;
-            error?: string;
-          };
-          if (!statusRes.ok) {
-            throw new Error(statusJson.error || "Failed checking file status.");
-          }
-          fileState = statusJson.state || fileState;
-          fileUri = statusJson.uri || fileUri;
-          fileMime = statusJson.mimeType || fileMime;
-        }
-
-        return { fileUri, fileMime };
-      };
-
       const resolvedPrimaryMime = inferMediaMimeType(
         existing.fileName,
         existing.mimeType || blob.type
       );
       const isPrimaryAudio = resolvedPrimaryMime.startsWith("audio/");
-      const uploadedVideo = await uploadAndAwaitFile(
+      const onUploadStage = (
+        stage: "init" | "uploading" | "processing",
+        msg: string,
+        pct?: number
+      ) => {
+        setAnalysis({
+          kind: "running",
+          sessionId,
+          stepIndex: stage === "processing" ? 3 : 2,
+          message: msg,
+          uploadPercent: pct,
+        });
+      };
+
+      const uploadedVideo = await uploadFileToGemini(
         blob,
         existing.fileName,
         resolvedPrimaryMime,
-        isPrimaryAudio ? "audio clip" : "video clip"
+        isPrimaryAudio ? "audio clip" : "video clip",
+        onUploadStage
       );
 
       let uploadedFilteredAudio: { fileUri: string; fileMime: string } | null =
         null;
       if (filteredWavBlob) {
-        uploadedFilteredAudio = await uploadAndAwaitFile(
+        uploadedFilteredAudio = await uploadFileToGemini(
           filteredWavBlob,
           `${existing.fileName.replace(/\.[^.]+$/, "")}-filtered.wav`,
           "audio/wav",
-          "filtered audio track"
+          "filtered audio track",
+          onUploadStage
         );
       }
 
@@ -548,17 +708,39 @@ export function SonoCarApp({
     );
   };
 
-  const handleSendChat = async (sessionId: string, question: string) => {
+  const handleSendChat = async (
+    sessionId: string,
+    question: string,
+    files: File[] = []
+  ) => {
     const session = sessions.find((s) => s.id === sessionId);
     if (!session?.interactionId) return;
+    if (!question.trim() && files.length === 0) return;
+
     setChatError(null);
     setChatBusy(true);
+    setChatStatusText(
+      files.length > 0
+        ? "Analyzing attached audio/video..."
+        : "SonoCar Mechanic is thinking..."
+    );
+
+    const attachmentMetas: MediaAttachment[] = files.map((f) => ({
+      id: crypto.randomUUID(),
+      fileName: f.name,
+      mimeType: inferMediaMimeType(f.name, f.type),
+      fileSizeBytes: f.size,
+      addedAtMs: Date.now(),
+    }));
 
     const userMsg = {
       id: crypto.randomUUID(),
       role: "user" as const,
-      text: question,
+      text:
+        question.trim() ||
+        `Shared ${files.length === 1 ? "an attached recording" : `${files.length} attached recordings`}`,
       timestampMs: Date.now(),
+      attachments: attachmentMetas.length > 0 ? attachmentMetas : undefined,
     };
     const withUser: DiagnosticSession = {
       ...session,
@@ -567,12 +749,45 @@ export function SonoCarApp({
     setSessions(await saveSession(withUser));
 
     try {
+      const uploadedParts: Array<{
+        uri: string;
+        mimeType: string;
+        fileName: string;
+        acousticSummary?: string;
+      }> = [];
+
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const meta = attachmentMetas[i];
+        setChatStatusText(`Extracting audio FFT for ${f.name}...`);
+        const acousticSummary = await summarizeBlobAcoustics(f);
+        meta.acousticSummary = acousticSummary || undefined;
+
+        const up = await uploadFileToGemini(
+          f,
+          f.name,
+          meta.mimeType,
+          f.name,
+          (_stage, msg) => {
+            setChatStatusText(msg);
+          }
+        );
+        uploadedParts.push({
+          uri: up.fileUri,
+          mimeType: up.fileMime || meta.mimeType,
+          fileName: f.name,
+          acousticSummary: acousticSummary || undefined,
+        });
+      }
+
+      setChatStatusText("SonoCar Mechanic is thinking...");
       const res = await fetch("/api/followup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           previousInteractionId: session.interactionId,
-          question,
+          question: question.trim(),
+          media: uploadedParts,
           workshopLibraryKey: resolveDefaultWorkshopKey(session.vehicle),
           coilConverted: hasAbcCoilConversion(session.vehicle),
           model: session.modelUsed || selectedModel,
@@ -606,6 +821,7 @@ export function SonoCarApp({
       );
     } finally {
       setChatBusy(false);
+      setChatStatusText(null);
     }
   };
 
@@ -658,10 +874,12 @@ export function SonoCarApp({
             )
           }
           onOpenLiveCamera={() => {
+            liveCaptureCallbackRef.current = null;
             setLiveRecorderMode("video");
             setLiveCameraOpen(true);
           }}
           onOpenLiveAudio={() => {
+            liveCaptureCallbackRef.current = null;
             setLiveRecorderMode("audio");
             setLiveCameraOpen(true);
           }}
@@ -721,6 +939,7 @@ export function SonoCarApp({
           aiConfigured={aiConfigured}
           analysis={analysis}
           chatBusy={chatBusy}
+          chatStatusText={chatStatusText}
           chatError={chatError}
           onBack={() => {
             if (analysis.kind === "error") setAnalysis({ kind: "idle" });
@@ -734,10 +953,18 @@ export function SonoCarApp({
               true
             )
           }
+          onReanalyze={(additionalContext, files) =>
+            handleReanalyze(activeSession.id, additionalContext, files)
+          }
+          onRequestLiveCapture={(mode, onCapturedFile) => {
+            liveCaptureCallbackRef.current = onCapturedFile;
+            setLiveRecorderMode(mode);
+            setLiveCameraOpen(true);
+          }}
           onToggleStep={(stepNum) =>
             handleToggleStep(activeSession.id, stepNum)
           }
-          onSendChat={(q) => handleSendChat(activeSession.id, q)}
+          onSendChat={(q, files) => handleSendChat(activeSession.id, q, files)}
         />
       )}
 
@@ -757,7 +984,10 @@ export function SonoCarApp({
       <LiveCameraModal
         open={liveCameraOpen}
         initialMode={liveRecorderMode}
-        onClose={() => setLiveCameraOpen(false)}
+        onClose={() => {
+          liveCaptureCallbackRef.current = null;
+          setLiveCameraOpen(false);
+        }}
         onCaptured={(blob, mimeType, zone) => {
           setLiveCameraOpen(false);
           const isAudio = mimeType.startsWith("audio/");
@@ -769,7 +999,14 @@ export function SonoCarApp({
                 ? "m4a"
                 : "mp4";
           const prefix = isAudio ? "sonocar-audio" : "sonocar-live";
-          ingestVideoBlob(blob, `${prefix}.${ext}`, mimeType, zone);
+          const fileName = `${prefix}-${Date.now()}.${ext}`;
+          const cb = liveCaptureCallbackRef.current;
+          liveCaptureCallbackRef.current = null;
+          if (cb) {
+            cb(new File([blob], fileName, { type: mimeType }));
+          } else {
+            ingestVideoBlob(blob, fileName, mimeType, zone);
+          }
         }}
       />
     </>

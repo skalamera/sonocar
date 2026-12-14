@@ -7,16 +7,21 @@ import {
   AudioWaveform,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Circle,
   Loader2,
   Mic,
+  Paperclip,
   Play,
+  Plus,
   RefreshCw,
   Send,
   Share2,
   Sparkles,
   Video,
   Wrench,
+  X,
 } from "lucide-react";
 import {
   RECORDING_ZONES,
@@ -52,9 +57,12 @@ export function ReportView({
   aiConfigured,
   analysis,
   chatBusy,
+  chatStatusText,
   chatError,
   onBack,
   onRetryAi,
+  onReanalyze,
+  onRequestLiveCapture,
   onToggleStep,
   onSendChat,
 }: {
@@ -63,11 +71,17 @@ export function ReportView({
   aiConfigured: boolean;
   analysis: AnalysisProgress;
   chatBusy: boolean;
+  chatStatusText: string | null;
   chatError: string | null;
   onBack: () => void;
   onRetryAi: () => void;
+  onReanalyze: (additionalContext: string, files: File[]) => void;
+  onRequestLiveCapture: (
+    mode: "video" | "audio",
+    onFile: (file: File) => void
+  ) => void;
   onToggleStep: (stepNumber: number) => void;
-  onSendChat: (question: string) => void;
+  onSendChat: (question: string, files: File[]) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -356,6 +370,15 @@ export function ReportView({
               </div>
             )}
 
+            {/* Refine / Add More Evidence */}
+            {session.report && aiConfigured && (
+              <RefineDiagnosisCard
+                session={session}
+                onReanalyze={onReanalyze}
+                onRequestLiveCapture={onRequestLiveCapture}
+              />
+            )}
+
             {/* Segmented Pill Tabs */}
             {tabs.length > 1 && (
               <div className="grid grid-cols-4 gap-1 rounded-2xl border border-[#1E2B3E] bg-[#0E141F] p-1">
@@ -599,9 +622,11 @@ export function ReportView({
                   <AskMechanicTab
                     session={session}
                     chatBusy={chatBusy}
+                    chatStatusText={chatStatusText}
                     chatError={chatError}
                     aiConfigured={aiConfigured}
                     onSendChat={onSendChat}
+                    onRequestLiveCapture={onRequestLiveCapture}
                   />
                 )}
               </>
@@ -849,20 +874,211 @@ function AiAudioVisualCards({ report }: { report: DiagnosticReport }) {
   );
 }
 
+function RefineDiagnosisCard({
+  session,
+  onReanalyze,
+  onRequestLiveCapture,
+}: {
+  session: DiagnosticSession;
+  onReanalyze: (additionalContext: string, files: File[]) => void;
+  onRequestLiveCapture: (
+    mode: "video" | "audio",
+    onFile: (file: File) => void
+  ) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [extraNotes, setExtraNotes] = useState("");
+  const [queuedFiles, setQueuedFiles] = useState<File[]>([]);
+  const pickerRef = useRef<HTMLInputElement | null>(null);
+
+  const priorCount =
+    (session.extraAttachments?.length ?? 0) +
+    (session.additionalNotes?.length ?? 0);
+
+  const handleSubmit = () => {
+    if (!extraNotes.trim() && queuedFiles.length === 0) return;
+    onReanalyze(extraNotes.trim(), queuedFiles);
+    setExtraNotes("");
+    setQueuedFiles([]);
+    setExpanded(false);
+  };
+
+  return (
+    <div className="glass-card rounded-[18px] p-3.5">
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        className="flex w-full items-center justify-between gap-2 text-left"
+      >
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#00E5FF]/35 bg-[#00E5FF]/12 text-[#00E5FF]">
+            <Plus className="h-4 w-4" />
+          </span>
+          <div>
+            <p className="text-xs font-bold text-[#F8FAFC]">
+              Add Video, Audio, or Context &amp; Re-Analyze
+            </p>
+            <p className="text-[11px] text-[#94A3B8]">
+              {priorCount > 0
+                ? `${priorCount} supplemental item(s) added · Tap to add more`
+                : "Upload another angle, cold-start audio, or test results"}
+            </p>
+          </div>
+        </div>
+        {expanded ? (
+          <ChevronUp className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+        ) : (
+          <ChevronDown className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+        )}
+      </button>
+
+      {expanded && (
+        <div className="mt-3 space-y-2.5 border-t border-[#1E2B3E] pt-3">
+          {(session.extraAttachments?.length ?? 0) > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {session.extraAttachments?.map((att) => (
+                <span
+                  key={att.id}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#1E2B3E] bg-[#151E2E] px-2.5 py-0.5 text-[10.5px] text-[#94A3B8]"
+                >
+                  {att.mimeType.startsWith("audio/") ? (
+                    <Mic className="h-3 w-3 text-[#00E5FF]" />
+                  ) : (
+                    <Video className="h-3 w-3 text-[#38BDF8]" />
+                  )}
+                  <span className="max-w-[140px] truncate">{att.fileName}</span>
+                </span>
+              ))}
+            </div>
+          )}
+
+          <textarea
+            rows={2}
+            value={extraNotes}
+            onChange={(e) => setExtraNotes(e.target.value)}
+            placeholder="Add test findings, OBD codes, recent observations (e.g. sound stops when belt is pulled, or only happens cold)..."
+            className="w-full rounded-xl border border-[#1E2B3E] bg-[#151E2E]/75 px-3 py-2 text-xs text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#00E5FF] focus:outline-none"
+          />
+
+          <input
+            ref={pickerRef}
+            type="file"
+            multiple
+            accept="video/*,audio/*,.m4a,.mp3,.wav,.ogg,.flac,.aac"
+            className="hidden"
+            onChange={(e) => {
+              const list = Array.from(e.target.files ?? []);
+              e.target.value = "";
+              if (list.length > 0) {
+                setQueuedFiles((prev) => [...prev, ...list]);
+              }
+            }}
+          />
+
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => pickerRef.current?.click()}
+              className="inline-flex items-center gap-1 rounded-xl border border-[#1E2B3E] bg-[#151E2E] px-2.5 py-1.5 text-[11px] font-semibold text-[#F8FAFC] hover:border-[#00E5FF]/50"
+            >
+              <Paperclip className="h-3.5 w-3.5 text-[#00E5FF]" />
+              Add Video / Audio
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onRequestLiveCapture("audio", (file) =>
+                  setQueuedFiles((prev) => [...prev, file])
+                )
+              }
+              className="inline-flex items-center gap-1 rounded-xl border border-[#1E2B3E] bg-[#151E2E] px-2.5 py-1.5 text-[11px] font-semibold text-[#00E5FF] hover:border-[#00E5FF]/50"
+            >
+              <Mic className="h-3.5 w-3.5" />
+              Record Audio
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onRequestLiveCapture("video", (file) =>
+                  setQueuedFiles((prev) => [...prev, file])
+                )
+              }
+              className="inline-flex items-center gap-1 rounded-xl border border-[#1E2B3E] bg-[#151E2E] px-2.5 py-1.5 text-[11px] font-semibold text-[#38BDF8] hover:border-[#38BDF8]/50"
+            >
+              <Video className="h-3.5 w-3.5" />
+              Record Video
+            </button>
+          </div>
+
+          {queuedFiles.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {queuedFiles.map((file, idx) => (
+                <span
+                  key={`${file.name}-${idx}`}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#00E5FF]/45 bg-[#00E5FF]/12 px-2.5 py-1 text-[11px] font-semibold text-[#F8FAFC]"
+                >
+                  {isAudioMimeType(file.type, file.name) ? (
+                    <Mic className="h-3 w-3 text-[#00E5FF]" />
+                  ) : (
+                    <Video className="h-3 w-3 text-[#38BDF8]" />
+                  )}
+                  <span className="max-w-[140px] truncate">{file.name}</span>
+                  <span className="text-[#94A3B8]">
+                    ({(file.size / (1024 * 1024)).toFixed(1)} MB)
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Remove file"
+                    onClick={() =>
+                      setQueuedFiles((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    className="text-[#94A3B8] hover:text-[#F43F5E]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={!extraNotes.trim() && queuedFiles.length === 0}
+            onClick={handleSubmit}
+            className="cyan-gradient-btn flex h-10 w-full items-center justify-center gap-1.5 rounded-xl text-xs font-bold disabled:opacity-45"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Re-Analyze with New Evidence
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AskMechanicTab({
   session,
   chatBusy,
+  chatStatusText,
   chatError,
   aiConfigured,
   onSendChat,
+  onRequestLiveCapture,
 }: {
   session: DiagnosticSession;
   chatBusy: boolean;
+  chatStatusText: string | null;
   chatError: string | null;
   aiConfigured: boolean;
-  onSendChat: (question: string) => void;
+  onSendChat: (question: string, files: File[]) => void;
+  onRequestLiveCapture: (
+    mode: "video" | "audio",
+    onFile: (file: File) => void
+  ) => void;
 }) {
   const [draft, setDraft] = useState("");
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  const filePickerRef = useRef<HTMLInputElement | null>(null);
   const quickPrompts = [
     "Can I drive this safely for a few days?",
     "What tools do I need to check this myself?",
@@ -879,9 +1095,11 @@ function AskMechanicTab({
 
   const submit = () => {
     const q = draft.trim();
-    if (!q || chatBusy) return;
+    if ((!q && pendingFiles.length === 0) || chatBusy) return;
+    const filesToSend = pendingFiles;
     setDraft("");
-    onSendChat(q);
+    setPendingFiles([]);
+    onSendChat(q, filesToSend);
   };
 
   return (
@@ -894,8 +1112,8 @@ function AskMechanicTab({
           </div>
           <p className="mt-1 text-xs text-[#94A3B8]">
             {isAudioMimeType(session.mimeType, session.fileName)
-              ? "Gemini still has the full context of your audio recording, FFT spectrum, and diagnosis."
-              : "Gemini still has the full context of your video, audio spectrum, and diagnosis."}
+              ? "Gemini still has the full context of your audio recording, FFT spectrum, and diagnosis — and you can attach new video or audio clips right here."
+              : "Gemini still has the full context of your video, audio spectrum, and diagnosis — and you can attach additional video or audio clips right here."}
           </p>
           <div className="mt-3 space-y-2">
             {quickPrompts.map((q) => (
@@ -903,7 +1121,7 @@ function AskMechanicTab({
                 key={q}
                 type="button"
                 disabled={chatBusy}
-                onClick={() => onSendChat(q)}
+                onClick={() => onSendChat(q, [])}
                 className="block w-full rounded-xl border border-[#00E5FF]/25 bg-[#151E2E]/75 px-3 py-2.5 text-left text-xs font-medium text-[#00E5FF] hover:border-[#00E5FF]/60"
               >
                 {q}
@@ -919,6 +1137,25 @@ function AskMechanicTab({
               return (
                 <div key={msg.id} className="flex justify-end">
                   <div className="max-w-[85%] rounded-2xl rounded-br-sm border border-[#00E5FF]/35 bg-[#00E5FF]/15 px-3.5 py-2.5">
+                    {msg.attachments && msg.attachments.length > 0 && (
+                      <div className="mb-1.5 flex flex-wrap gap-1.5">
+                        {msg.attachments.map((att) => (
+                          <span
+                            key={att.id}
+                            className="inline-flex items-center gap-1 rounded-full border border-[#00E5FF]/40 bg-[#06090F]/70 px-2 py-0.5 text-[10.5px] font-semibold text-[#00E5FF]"
+                          >
+                            {att.mimeType.startsWith("audio/") ? (
+                              <Mic className="h-3 w-3" />
+                            ) : (
+                              <Video className="h-3 w-3" />
+                            )}
+                            <span className="max-w-[130px] truncate">
+                              {att.fileName}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-[#F8FAFC]">
                       {msg.text}
                     </p>
@@ -947,7 +1184,7 @@ function AskMechanicTab({
           {chatBusy && (
             <div className="flex items-center gap-2.5 rounded-2xl rounded-tl-sm border border-[#1E2B3E]/70 bg-[#0E1625]/70 px-4 py-3 text-xs text-[#94A3B8]">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-[#00E5FF]" />
-              <span>SonoCar Mechanic is thinking...</span>
+              <span>{chatStatusText || "SonoCar Mechanic is thinking..."}</span>
             </div>
           )}
         </div>
@@ -957,7 +1194,74 @@ function AskMechanicTab({
         <p className="text-xs text-[#FDA4AF]">{chatError}</p>
       )}
 
+      <input
+        ref={filePickerRef}
+        type="file"
+        multiple
+        accept="video/*,audio/*,.m4a,.mp3,.wav,.ogg,.flac,.aac"
+        className="hidden"
+        onChange={(e) => {
+          const list = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          if (list.length > 0) {
+            setPendingFiles((prev) => [...prev, ...list]);
+          }
+        }}
+      />
+
+      {pendingFiles.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {pendingFiles.map((file, idx) => (
+            <span
+              key={`${file.name}-${idx}`}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#00E5FF]/45 bg-[#00E5FF]/12 px-2.5 py-1 text-[11px] font-semibold text-[#F8FAFC]"
+            >
+              {isAudioMimeType(file.type, file.name) ? (
+                <Mic className="h-3 w-3 text-[#00E5FF]" />
+              ) : (
+                <Video className="h-3 w-3 text-[#38BDF8]" />
+              )}
+              <span className="max-w-[140px] truncate">{file.name}</span>
+              <button
+                type="button"
+                aria-label="Remove attachment"
+                onClick={() =>
+                  setPendingFiles((prev) => prev.filter((_, i) => i !== idx))
+                }
+                className="text-[#94A3B8] hover:text-[#F43F5E]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
       <div className="flex items-end gap-2">
+        <button
+          type="button"
+          disabled={chatBusy}
+          onClick={() => filePickerRef.current?.click()}
+          aria-label="Attach video or audio file"
+          title="Attach video or audio file"
+          className="flex h-11 w-10 shrink-0 items-center justify-center rounded-2xl border border-[#1E2B3E] bg-[#151E2E]/75 text-[#94A3B8] transition hover:border-[#00E5FF]/50 hover:text-[#00E5FF] disabled:opacity-45"
+        >
+          <Paperclip className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          disabled={chatBusy}
+          onClick={() =>
+            onRequestLiveCapture("audio", (file) =>
+              setPendingFiles((prev) => [...prev, file])
+            )
+          }
+          aria-label="Record audio clip for chat"
+          title="Record live audio clip"
+          className="flex h-11 w-10 shrink-0 items-center justify-center rounded-2xl border border-[#1E2B3E] bg-[#151E2E]/75 text-[#00E5FF] transition hover:border-[#00E5FF]/50 disabled:opacity-45"
+        >
+          <Mic className="h-4 w-4" />
+        </button>
         <textarea
           rows={1}
           value={draft}
@@ -968,12 +1272,12 @@ function AskMechanicTab({
               submit();
             }
           }}
-          placeholder="Ask about tools, parts, safety..."
+          placeholder="Ask or attach a follow-up clip..."
           className="flex-1 resize-none rounded-2xl border border-[#1E2B3E] bg-[#151E2E]/75 px-3.5 py-3 text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#00E5FF] focus:outline-none"
         />
         <button
           type="button"
-          disabled={!draft.trim() || chatBusy}
+          disabled={(!draft.trim() && pendingFiles.length === 0) || chatBusy}
           onClick={submit}
           aria-label="Send message"
           className="cyan-gradient-btn flex h-11 w-11 shrink-0 items-center justify-center rounded-full disabled:opacity-35"

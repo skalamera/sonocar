@@ -30,6 +30,7 @@ fun MainNavigation(
     val defaultVehicle by viewModel.defaultVehicle.collectAsStateWithLifecycle()
     val analysisState by viewModel.analysisState.collectAsStateWithLifecycle()
     val chatBusySessionId by viewModel.chatBusySessionId.collectAsStateWithLifecycle()
+    val chatStatus by viewModel.chatStatus.collectAsStateWithLifecycle()
     val chatError by viewModel.chatError.collectAsStateWithLifecycle()
     val keyTestState by viewModel.keyTestState.collectAsStateWithLifecycle()
 
@@ -144,15 +145,21 @@ fun MainNavigation(
                         hasApiKey = hasApiKey,
                         analysisState = analysisState,
                         chatBusy = chatBusySessionId == session.id,
+                        chatStatusText = if (chatBusySessionId == session.id) chatStatus else null,
                         chatError = chatError,
                         onBack = {
                             viewModel.clearAnalysisError()
                             backStack.removeLastOrNull()
                         },
                         onRetryAi = { viewModel.retryAiDiagnosis(session.id) },
+                        onReanalyze = { extraContext, uris ->
+                            viewModel.reanalyzeSession(session.id, extraContext, uris)
+                        },
                         onOpenSettings = { backStack.add(SettingsRoute) },
                         onToggleStep = { stepNum -> viewModel.toggleStepChecked(session.id, stepNum) },
-                        onSendChat = { question -> viewModel.sendFollowUpQuestion(session.id, question) }
+                        onSendChat = { question, uris ->
+                            viewModel.sendFollowUpQuestion(session.id, question, uris)
+                        }
                     )
                 }
             }

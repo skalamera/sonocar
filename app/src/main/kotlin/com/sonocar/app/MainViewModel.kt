@@ -13,6 +13,7 @@ import com.sonocar.app.data.SettingsRepository
 import com.sonocar.app.model.CaptureContext
 import com.sonocar.app.model.ChatMessage
 import com.sonocar.app.model.DiagnosticSession
+import com.sonocar.app.model.MediaAttachment
 import com.sonocar.app.model.RecordingZone
 import com.sonocar.app.model.VehicleKnowledgeRegistry
 import com.sonocar.app.model.VehicleProfile
@@ -20,6 +21,7 @@ import com.sonocar.app.network.CharmManualMatch
 import com.sonocar.app.network.DecodedVinResult
 import com.sonocar.app.network.GeminiDiagnosticClient
 import com.sonocar.app.network.NhtsaClient
+import com.sonocar.app.network.UploadedMediaAttachment
 import com.sonocar.app.network.VehicleRecall
 import com.sonocar.app.network.WorkshopClient
 import com.sonocar.app.network.WorkshopKeysResult
@@ -87,6 +89,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _chatBusySessionId = MutableStateFlow<String?>(null)
     val chatBusySessionId: StateFlow<String?> = _chatBusySessionId.asStateFlow()
+
+    private val _chatStatus = MutableStateFlow<String?>(null)
+    val chatStatus: StateFlow<String?> = _chatStatus.asStateFlow()
 
     private val _chatError = MutableStateFlow<String?>(null)
     val chatError: StateFlow<String?> = _chatError.asStateFlow()
@@ -372,9 +377,183 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _sessions.value = sessionRepo.upsertSession(session.copy(checkedSteps = updatedSet))
     }
 
-    fun sendFollowUpQuestion(sessionId: String, question: String) {
+    private fun summarizeFileAcoustics(file: File): String {
+        val pcm = AudioAnalyzer.extractMonoPcm(file)
+        if (pcm.samples.isEmpty()) return ""
+        val t = FftMath.analyzePcm(pcm.samples, pcm.sampleRateHz)
+        val cadence = if (t.isRhythmic && t.estimatedPulseHz != null) "Rhythmic ${t.estimatedPulseHz} Hz" else "Continuous"
+        val bands = "Bands L:${(t.lowBandRatio * 100).toInt()}% M:${(t.midBandRatio * 100).toInt()}% H:${(t.highBandRatio * 100).toInt()}%"
+        return "Peak ${t.dominantFrequencyHz.toInt()} Hz · $cadence · ${t.acousticCharacter} · $bands"
+    }
+
+    fun reanalyzeSession(
+        sessionId: String,
+        additionalContext: String,
+        attachmentUris: List<Uri>
+    ) {
+        val existing = getSession(sessionId) ?: return
+        val trimmedContext = additionalContext.trim()
+        if (trimmedContext.isEmpty() && attachmentUris.isEmpty()) return
+
+        val apiKey = settingsRepo.getApiKey()
+        if (apiKey.isBlank()) {
+            _analysisState.value = AnalysisProgressState.Error(
+                sessionId = sessionId,
+                message = "Add your Gemini API key in Settings to re-analyze."
+            )
+            return
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val resolver = getApplication<Application>().contentResolver
+                val uploadedAttachments = mutableListOf<UploadedMediaAttachment>()
+                val attachmentMetas = mutableListOf<MediaAttachment>()
+
+                if (attachmentUris.isNotEmpty()) {
+                    _analysisState.value = AnalysisProgressState.Running(
+                        sessionId = sessionId,
+                        stepIndex = 1,
+                        message = "Analyzing ${attachmentUris.size} new recording(s)..."
+                    )
+                    attachmentUris.forEachIndexed { idx, uri ->
+                        val attId = UUID.randomUUID().toString()
+                        val (file, displayName, isAudio) = sessionRepo.importAttachmentUri(resolver, uri, attId)
+                        val acousticSummary = summarizeFileAcoustics(file)
+                        val uploaded = geminiClient.uploadVideoAndAwaitActive(
+                            videoFile = file,
+                            apiKey = apiKey,
+                            onStage = { stageMsg ->
+                                val step = if (stageMsg.contains("Processing", ignoreCase = true)) 3 else 2
+                                _analysisState.value = AnalysisProgressState.Running(
+                                    sessionId = sessionId,
+                                    stepIndex = step,
+                                    message = if (attachmentUris.size > 1) "Clip ${idx + 1}/${attachmentUris.size}: $stageMsg" else stageMsg
+                                )
+                            }
+                        )
+                        val resolvedMime = uploaded.mimeType.ifBlank { if (isAudio) "audio/mp4" else "video/mp4" }
+                        uploadedAttachments += UploadedMediaAttachment(
+                            file = uploaded,
+                            fileName = displayName,
+                            acousticSummary = acousticSummary
+                        )
+                        attachmentMetas += MediaAttachment(
+                            id = attId,
+                            fileName = displayName,
+                            filePath = file.absolutePath,
+                            mimeType = resolvedMime,
+                            fileSizeBytes = file.length(),
+                            addedAtMs = System.currentTimeMillis(),
+                            acousticSummary = acousticSummary
+                        )
+                    }
+                }
+
+                // Upload primary file too if prior interaction ID is absent
+                val primaryUploaded = if (existing.interactionId.isNullOrBlank()) {
+                    val primaryFile = File(existing.videoFilePath)
+                    if (primaryFile.exists()) {
+                        geminiClient.uploadVideoAndAwaitActive(
+                            videoFile = primaryFile,
+                            apiKey = apiKey,
+                            onStage = { stageMsg ->
+                                val step = if (stageMsg.contains("Processing", ignoreCase = true)) 3 else 2
+                                _analysisState.value = AnalysisProgressState.Running(
+                                    sessionId = sessionId,
+                                    stepIndex = step,
+                                    message = "Original recording: $stageMsg"
+                                )
+                            }
+                        )
+                    } else null
+                } else null
+
+                val model = existing.modelUsed ?: settingsRepo.getSelectedModel()
+                val dossier = VehicleKnowledgeRegistry.match(existing.vehicle)
+                val coilConverted = VehicleKnowledgeRegistry.hasAbcCoilConversion(existing.vehicle)
+                val workshopKey = VehicleKnowledgeRegistry.resolveWorkshopKey(existing.vehicle)
+                val workshopQuery = listOf(
+                    existing.context.zone.label,
+                    trimmedContext,
+                    uploadedAttachments.joinToString(" ") { it.acousticSummary },
+                    if (coilConverted) "strutmasters abc delete control arm steering pump" else ""
+                ).filter { it.isNotBlank() }.joinToString(" ")
+
+                _analysisState.value = AnalysisProgressState.Running(
+                    sessionId = sessionId,
+                    stepIndex = 4,
+                    message = "Refining diagnosis with $model..."
+                )
+
+                val (recalls, workshopSnippets) = coroutineScope {
+                    val recallsDeferred = async {
+                        if (existing.interactionId.isNullOrBlank()) {
+                            nhtsaClient.fetchRecalls(
+                                vin = existing.vehicle.vin,
+                                make = existing.vehicle.make,
+                                model = existing.vehicle.model,
+                                year = existing.vehicle.year
+                            )
+                        } else emptyList()
+                    }
+                    val workshopDeferred = async {
+                        if (workshopKey.isNotEmpty()) {
+                            workshopClient.searchChunks(workshopKey, workshopQuery, 6)
+                        } else emptyList()
+                    }
+                    recallsDeferred.await() to workshopDeferred.await()
+                }
+
+                val priorSummary = existing.report?.let {
+                    "${it.headline} (${it.pinpointedSourceArea}): ${it.driveabilityVerdict}"
+                }.orEmpty()
+
+                val res = geminiClient.reanalyze(
+                    previousInteractionId = existing.interactionId,
+                    primaryFile = primaryUploaded,
+                    additionalMedia = uploadedAttachments,
+                    additionalContext = trimmedContext,
+                    priorSummary = priorSummary,
+                    vehicle = existing.vehicle,
+                    context = existing.context,
+                    telemetry = existing.telemetry,
+                    apiKey = apiKey,
+                    model = model,
+                    dossier = dossier,
+                    recalls = recalls,
+                    workshopSnippets = workshopSnippets
+                )
+
+                val latest = getSession(sessionId) ?: existing
+                val updatedNotes = if (trimmedContext.isNotEmpty()) {
+                    latest.additionalNotes + trimmedContext
+                } else latest.additionalNotes
+                val updated = latest.copy(
+                    report = res.report,
+                    interactionId = res.interactionId,
+                    modelUsed = model,
+                    extraAttachments = latest.extraAttachments + attachmentMetas,
+                    additionalNotes = updatedNotes
+                )
+                _sessions.value = sessionRepo.upsertSession(updated)
+                _analysisState.value = AnalysisProgressState.Idle
+            } catch (e: Exception) {
+                _analysisState.value = AnalysisProgressState.Error(
+                    sessionId = sessionId,
+                    message = e.message ?: "Re-analysis failed."
+                )
+            }
+        }
+    }
+
+    fun sendFollowUpQuestion(
+        sessionId: String,
+        question: String,
+        attachmentUris: List<Uri> = emptyList()
+    ) {
         val trimmed = question.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() && attachmentUris.isEmpty()) return
         val session = getSession(sessionId) ?: return
         val interactionId = session.interactionId ?: return
         val apiKey = settingsRepo.getApiKey()
@@ -385,30 +564,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         _chatError.value = null
         _chatBusySessionId.value = sessionId
-
-        val userMsg = ChatMessage(
-            id = UUID.randomUUID().toString(),
-            role = "user",
-            text = trimmed,
-            timestampMs = System.currentTimeMillis()
-        )
-        val withUser = session.copy(chatMessages = session.chatMessages + userMsg)
-        _sessions.value = sessionRepo.upsertSession(withUser)
+        _chatStatus.value = if (attachmentUris.isNotEmpty()) "Preparing attached media..." else "SonoCar Mechanic is thinking..."
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                val resolver = getApplication<Application>().contentResolver
+                val localAttachments = attachmentUris.map { uri ->
+                    val attId = UUID.randomUUID().toString()
+                    val (file, displayName, isAudio) = sessionRepo.importAttachmentUri(resolver, uri, attId)
+                    val meta = MediaAttachment(
+                        id = attId,
+                        fileName = displayName,
+                        filePath = file.absolutePath,
+                        mimeType = if (isAudio) "audio/mp4" else "video/mp4",
+                        fileSizeBytes = file.length(),
+                        addedAtMs = System.currentTimeMillis()
+                    )
+                    file to meta
+                }
+
+                val displayQuestion = trimmed.ifEmpty {
+                    if (localAttachments.size == 1) "Shared ${localAttachments.first().second.fileName}"
+                    else "Shared ${localAttachments.size} attached recordings"
+                }
+                val userMsg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    role = "user",
+                    text = displayQuestion,
+                    timestampMs = System.currentTimeMillis(),
+                    attachments = localAttachments.map { it.second }
+                )
+                val withUser = session.copy(chatMessages = session.chatMessages + userMsg)
+                _sessions.value = sessionRepo.upsertSession(withUser)
+
+                val uploadedAttachments = mutableListOf<UploadedMediaAttachment>()
+                for ((idx, pair) in localAttachments.withIndex()) {
+                    val (file, meta) = pair
+                    _chatStatus.value = "Extracting audio FFT for ${meta.fileName}..."
+                    val acousticSummary = summarizeFileAcoustics(file)
+                    val uploaded = geminiClient.uploadVideoAndAwaitActive(
+                        videoFile = file,
+                        apiKey = apiKey,
+                        onStage = { stageMsg ->
+                            _chatStatus.value = if (localAttachments.size > 1) {
+                                "Clip ${idx + 1}/${localAttachments.size}: $stageMsg"
+                            } else stageMsg
+                        }
+                    )
+                    uploadedAttachments += UploadedMediaAttachment(
+                        file = uploaded,
+                        fileName = meta.fileName,
+                        acousticSummary = acousticSummary
+                    )
+                }
+
+                _chatStatus.value = "SonoCar Mechanic is thinking..."
                 val model = session.modelUsed ?: settingsRepo.getSelectedModel()
                 val wKey = VehicleKnowledgeRegistry.resolveWorkshopKey(session.vehicle)
                 val coilConverted = VehicleKnowledgeRegistry.hasAbcCoilConversion(session.vehicle)
-                val queryForCharm = if (coilConverted) "$trimmed strutmasters abc delete" else trimmed
+                val queryBase = trimmed.ifEmpty { session.context.zone.label }
+                val queryForCharm = if (coilConverted) "$queryBase strutmasters abc delete" else queryBase
                 val snippets = if (wKey.isNotEmpty()) {
                     workshopClient.searchChunks(wKey, queryForCharm, 5)
                 } else emptyList()
+
                 val res = geminiClient.askFollowUp(
                     previousInteractionId = interactionId,
                     question = trimmed,
                     apiKey = apiKey,
                     model = model,
+                    attachments = uploadedAttachments,
                     workshopLibraryKey = wKey,
                     workshopSnippets = snippets
                 )
@@ -429,6 +654,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _chatError.value = e.message ?: "Unable to reach Gemini right now."
             } finally {
                 _chatBusySessionId.value = null
+                _chatStatus.value = null
             }
         }
     }

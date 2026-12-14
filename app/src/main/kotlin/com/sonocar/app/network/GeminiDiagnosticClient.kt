@@ -36,6 +36,12 @@ data class UploadedGeminiFile(
     val mimeType: String
 )
 
+data class UploadedMediaAttachment(
+    val file: UploadedGeminiFile,
+    val fileName: String,
+    val acousticSummary: String = ""
+)
+
 data class DiagnosisResult(
     val interactionId: String,
     val report: DiagnosticReport
@@ -243,30 +249,186 @@ class GeminiDiagnosticClient {
         DiagnosisResult(interactionId = parsed.interactionId, report = report)
     }
 
+    suspend fun reanalyze(
+        previousInteractionId: String?,
+        primaryFile: UploadedGeminiFile?,
+        additionalMedia: List<UploadedMediaAttachment>,
+        additionalContext: String,
+        priorSummary: String,
+        vehicle: VehicleProfile,
+        context: CaptureContext,
+        telemetry: AcousticTelemetry?,
+        apiKey: String,
+        model: String,
+        dossier: VehicleDossier? = null,
+        recalls: List<VehicleRecall> = emptyList(),
+        workshopSnippets: List<WorkshopSnippet> = emptyList()
+    ): DiagnosisResult = withContext(Dispatchers.IO) {
+        val trimmedKey = apiKey.trim()
+        val trimmedContext = additionalContext.trim()
+        val conditionsText = if (context.conditions.isEmpty()) "Not specified" else context.conditions.joinToString(", ") { it.label }
+        val clipLines = additionalMedia.mapIndexed { idx, m ->
+            val kind = if (m.file.mimeType.startsWith("audio/", ignoreCase = true)) "Audio" else "Video"
+            val ac = m.acousticSummary.takeIf { it.isNotBlank() }?.let { " | On-device FFT: $it" }.orEmpty()
+            "- Supplemental Clip ${idx + 1}: ${m.fileName} ($kind, ${m.file.mimeType})$ac"
+        }
+        val dossierBlock = dossier?.let { "\n\n${VehicleKnowledgeRegistry.formatForPrompt(it)}" } ?: ""
+        val recallsBlock = if (recalls.isNotEmpty()) {
+            val lines = recalls.take(5).joinToString("\n") { r ->
+                "- [${r.campaignNumber}] ${r.component}: ${r.summary.take(220)}"
+            }
+            "\n\nOFFICIAL NHTSA RECALLS ON FILE:\n$lines"
+        } else ""
+        val effectiveKey = VehicleKnowledgeRegistry.resolveWorkshopKey(vehicle)
+        val workshopBlock = if (workshopSnippets.isNotEmpty()) {
+            val lines = workshopSnippets.joinToString("\n") { s ->
+                val urlPart = s.url?.takeIf { it.isNotBlank() }?.let { " | $it" }.orEmpty()
+                "- [Source: ${s.sourcePath}$urlPart] ${s.content.take(680)}"
+            }
+            "\n\nFACTORY WORKSHOP MANUAL EXCERPTS (\"$effectiveKey\"):\n$lines"
+        } else ""
+        val telemetryLine = telemetry?.let {
+            "\n            PRIMARY RECORDING TELEMETRY: Peak ${it.dominantFrequencyHz.roundToInt()} Hz, Centroid ${it.spectralCentroidHz.roundToInt()} Hz, ${it.acousticCharacter}"
+        }.orEmpty()
+        val vehicleNotesLine = vehicle.notes.trim().takeIf { it.isNotEmpty() }
+            ?.let { "\n            - Vehicle History / Mod Notes: $it" }
+            ?: ""
+
+        fun executeCall(useChain: Boolean): ResponseWrapper {
+            val priorBlock = if (!useChain && priorSummary.isNotBlank()) {
+                "\n\n            PRIOR DIAGNOSTIC SUMMARY (refine/update with new evidence below):\n            $priorSummary"
+            } else ""
+            val prompt = """
+                Re-evaluate and refine the vehicle noise diagnosis by integrating ALL newly submitted recordings and owner findings with the earlier session evidence.
+
+                VEHICLE CONTEXT:
+                - Vehicle: ${vehicle.summaryLine()}$vehicleNotesLine
+                - Primary Placement: ${context.zone.label} | Conditions: $conditionsText$telemetryLine$priorBlock
+
+                NEWLY ADDED EVIDENCE TO INCORPORATE:
+                ${if (clipLines.isNotEmpty()) clipLines.joinToString("\n") else "- No new media clips attached; new owner observations provided below."}
+                - Additional Owner Context / Test Findings: ${trimmedContext.ifBlank { "None provided" }}$dossierBlock$recallsBlock$workshopBlock
+
+                INSTRUCTIONS:
+                1. Analyze every newly attached audio/video recording and correlate it with the earlier evidence and newly reported symptoms or test results.
+                2. Adjust `pinpointed_source_area`, `urgency_level`, and `probable_causes` likelihood percentages honestly based on whether the new evidence confirms, narrows down, or rules out earlier candidates.
+                3. Update `audio_summary`, `visual_summary`, `timeline_moments`, and `troubleshooting_steps` so the refreshed report reflects the full picture (cite any matching factory manual WIS codes or TSBs).
+                4. Strictly respect any aftermarket conversions, deletes, or modifications noted on the vehicle (e.g., if ABC hydraulics were converted to Strutmasters coil springs, NEVER suggest deleted ABC struts/accumulators/valve blocks).
+            """.trimIndent()
+
+            val payload = buildJsonObject {
+                put("model", model)
+                if (useChain && !previousInteractionId.isNullOrBlank()) {
+                    put("previous_interaction_id", previousInteractionId)
+                }
+                put("system_instruction", SYSTEM_INSTRUCTION)
+                putJsonArray("input") {
+                    if (!useChain && primaryFile != null) {
+                        add(buildJsonObject {
+                            put("type", if (primaryFile.mimeType.startsWith("audio/", ignoreCase = true)) "audio" else "video")
+                            put("uri", primaryFile.uri)
+                            put("mime_type", primaryFile.mimeType)
+                        })
+                    }
+                    additionalMedia.forEach { m ->
+                        add(buildJsonObject {
+                            put("type", if (m.file.mimeType.startsWith("audio/", ignoreCase = true)) "audio" else "video")
+                            put("uri", m.file.uri)
+                            put("mime_type", m.file.mimeType)
+                        })
+                    }
+                    add(buildJsonObject {
+                        put("type", "text")
+                        put("text", prompt)
+                    })
+                }
+                putJsonObject("response_format") {
+                    put("type", "text")
+                    put("mime_type", "application/json")
+                    put("schema", buildDiagnosticReportSchema())
+                }
+            }.toString()
+
+            val req = Request.Builder()
+                .url("$BASE_URL/v1beta/interactions")
+                .addHeader("x-goog-api-key", trimmedKey)
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            return client.newCall(req).execute().use { resp ->
+                ResponseWrapper(resp.isSuccessful, resp.code, resp.body?.string().orEmpty())
+            }
+        }
+
+        var resp = executeCall(!previousInteractionId.isNullOrBlank())
+        if (!resp.ok && !previousInteractionId.isNullOrBlank() && (primaryFile != null || priorSummary.isNotBlank())) {
+            resp = executeCall(false)
+        }
+        if (!resp.ok) {
+            throw IllegalStateException("Re-analysis failed (HTTP ${resp.code}): ${extractErrorMessage(resp.body)}")
+        }
+        val parsed = GeminiResponseParser.parseInteractionResponse(resp.body)
+        val report = GeminiResponseParser.parseDiagnosticReport(parsed.text)
+        DiagnosisResult(
+            interactionId = parsed.interactionId.ifBlank { previousInteractionId.orEmpty() },
+            report = report
+        )
+    }
+
+    private data class ResponseWrapper(val ok: Boolean, val code: Int, val body: String)
+
     suspend fun askFollowUp(
         previousInteractionId: String,
         question: String,
         apiKey: String,
         model: String,
+        attachments: List<UploadedMediaAttachment> = emptyList(),
         workshopLibraryKey: String = "",
         workshopSnippets: List<WorkshopSnippet> = emptyList()
     ): FollowUpResult = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
-        val trimmedQ = question.trim()
+        val trimmedQ = question.trim().ifBlank {
+            "Please analyze the attached recording(s) in the context of our diagnosis."
+        }
+        val attachmentNotes = if (attachments.isNotEmpty()) {
+            val lines = attachments.mapIndexed { idx, att ->
+                val kind = if (att.file.mimeType.startsWith("audio/", ignoreCase = true)) "Audio" else "Video"
+                val ac = att.acousticSummary.takeIf { it.isNotBlank() }?.let { " | On-device FFT: $it" }.orEmpty()
+                "- Attachment ${idx + 1}: ${att.fileName} ($kind, ${att.file.mimeType})$ac"
+            }.joinToString("\n")
+            "\n\nATTACHED FOLLOW-UP RECORDINGS:\n$lines"
+        } else ""
+        val combinedQ = "$trimmedQ$attachmentNotes"
         val finalInput = if (workshopSnippets.isNotEmpty()) {
             val excerpts = workshopSnippets.joinToString("\n") { s ->
                 val urlPart = s.url?.takeIf { it.isNotBlank() }?.let { " | $it" }.orEmpty()
                 "- [${s.sourcePath}$urlPart] ${s.content.take(650)}"
             }
-            "RELEVANT FACTORY WORKSHOP MANUAL EXCERPTS (\"${workshopLibraryKey.trim()}\"):\n$excerpts\n\nOWNER FOLLOW-UP QUESTION:\n$trimmedQ"
+            "RELEVANT FACTORY WORKSHOP MANUAL EXCERPTS (\"${workshopLibraryKey.trim()}\"):\n$excerpts\n\nOWNER FOLLOW-UP QUESTION:\n$combinedQ"
         } else {
-            trimmedQ
+            combinedQ
         }
         val requestPayload = buildJsonObject {
             put("model", model)
             put("previous_interaction_id", previousInteractionId)
             put("system_instruction", FOLLOW_UP_SYSTEM_INSTRUCTION)
-            put("input", finalInput)
+            if (attachments.isNotEmpty()) {
+                putJsonArray("input") {
+                    attachments.forEach { att ->
+                        add(buildJsonObject {
+                            put("type", if (att.file.mimeType.startsWith("audio/", ignoreCase = true)) "audio" else "video")
+                            put("uri", att.file.uri)
+                            put("mime_type", att.file.mimeType)
+                        })
+                    }
+                    add(buildJsonObject {
+                        put("type", "text")
+                        put("text", finalInput)
+                    })
+                }
+            } else {
+                put("input", finalInput)
+            }
         }.toString()
 
         val req = Request.Builder()

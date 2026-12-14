@@ -217,11 +217,21 @@ export interface DiagnosticReport {
   follow_up_recording_tips: string[];
 }
 
+export interface MediaAttachment {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  addedAtMs: number;
+  acousticSummary?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "model";
   text: string;
   timestampMs: number;
+  attachments?: MediaAttachment[];
 }
 
 export type GeminiModelId = "gemini-4-hydrogen" | "gemini-4-neon";
@@ -241,6 +251,8 @@ export interface DiagnosticSession {
   modelUsed: string | null;
   checkedSteps: number[];
   chatMessages: ChatMessage[];
+  extraAttachments?: MediaAttachment[];
+  additionalNotes?: string[];
 }
 
 const AUDIO_EXT_TO_MIME: Record<string, string> = {

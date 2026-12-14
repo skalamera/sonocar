@@ -419,22 +419,239 @@ ${visualInstructionLine}
   };
 }
 
+export interface UploadedMediaPart {
+  uri: string;
+  mimeType: string;
+  fileName?: string;
+  acousticSummary?: string;
+}
+
+export async function reanalyzeDiagnosis(params: {
+  previousInteractionId?: string | null;
+  primaryMedia?: UploadedMediaPart | null;
+  additionalMedia?: UploadedMediaPart[];
+  additionalContext?: string;
+  priorSummary?: string;
+  vehicle: VehicleProfile;
+  context: CaptureContext;
+  telemetry?: AcousticTelemetry | null;
+  model?: string | null;
+}): Promise<{
+  interactionId: string;
+  report: DiagnosticReport;
+  modelUsed: GeminiModelId;
+}> {
+  const apiKey = requireApiKey();
+  const model = sanitizeModel(params.model);
+  const additionalMedia = params.additionalMedia ?? [];
+  const trimmedContext = (params.additionalContext ?? "").trim();
+
+  const zoneLabel =
+    RECORDING_ZONES.find((z) => z.id === params.context.zone)?.label ??
+    params.context.zone;
+  const conditionsText =
+    params.context.conditions.length > 0
+      ? params.context.conditions
+          .map(
+            (id) =>
+              DRIVING_CONDITIONS.find((c) => c.id === id)?.label ?? id
+          )
+          .join(", ")
+      : "Not specified";
+
+  const dossier = matchVehicleDossier(params.vehicle);
+  const coilConverted = hasAbcCoilConversion(params.vehicle);
+  const workshopKey = resolveDefaultWorkshopKey(params.vehicle);
+  const workshopQuery = [
+    zoneLabel,
+    trimmedContext,
+    additionalMedia.map((m) => m.acousticSummary || "").join(" "),
+    coilConverted ? "strutmasters abc delete control arm steering pump" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const [recallsSettled, workshopSettled] = await Promise.allSettled([
+    !params.previousInteractionId
+      ? fetchRecallsForVehicle({
+          vin: params.vehicle.vin,
+          make: params.vehicle.make,
+          model: params.vehicle.model,
+          year: params.vehicle.year,
+        })
+      : Promise.resolve([]),
+    workshopKey
+      ? searchWorkshopLibraryChunks(workshopKey, workshopQuery || zoneLabel, 6)
+      : Promise.resolve({ configured: false, snippets: [] }),
+  ]);
+
+  const recalls =
+    recallsSettled.status === "fulfilled" ? recallsSettled.value.slice(0, 5) : [];
+  const workshopSnippets =
+    workshopSettled.status === "fulfilled" ? workshopSettled.value.snippets : [];
+
+  const clipLines = additionalMedia.map((m, idx) => {
+    const kind = m.mimeType.toLowerCase().startsWith("audio/") ? "Audio" : "Video";
+    const ac = m.acousticSummary ? ` | On-device FFT: ${m.acousticSummary}` : "";
+    return `- Supplemental Clip ${idx + 1}: ${m.fileName || `clip-${idx + 1}`} (${kind}, ${m.mimeType})${ac}`;
+  });
+
+  const modelKnowledgeBlock = dossier
+    ? `\n\n${formatDossierForPrompt(dossier)}`
+    : "";
+  const recallsBlock =
+    recalls.length > 0
+      ? `\n\nOFFICIAL NHTSA RECALLS ON FILE:\n${recalls
+          .map((r) => `- [${r.campaignNumber}] ${r.component}: ${r.summary.slice(0, 220)}`)
+          .join("\n")}`
+      : "";
+  const workshopBlock =
+    workshopSnippets.length > 0
+      ? `\n\nFACTORY WORKSHOP MANUAL EXCERPTS ("${workshopKey}"):\n${workshopSnippets
+          .map(
+            (s) =>
+              `- [Source: ${s.source_path}${s.url ? ` | ${s.url}` : ""}] ${s.content.slice(0, 680)}`
+          )
+          .join("\n")}`
+      : "";
+
+  const telemetryLine = params.telemetry
+    ? `\nPRIMARY RECORDING TELEMETRY: Peak ${Math.round(params.telemetry.dominantFrequencyHz)} Hz, Centroid ${Math.round(params.telemetry.spectralCentroidHz)} Hz, ${params.telemetry.acousticCharacter}`
+    : "";
+
+  const buildInputParts = (includePrimaryAndPrior: boolean) => {
+    const parts: Array<Record<string, unknown>> = [];
+    if (includePrimaryAndPrior && params.primaryMedia) {
+      parts.push({
+        type: params.primaryMedia.mimeType.toLowerCase().startsWith("audio/")
+          ? "audio"
+          : "video",
+        uri: params.primaryMedia.uri,
+        mime_type: params.primaryMedia.mimeType,
+      });
+    }
+    for (const m of additionalMedia) {
+      parts.push({
+        type: m.mimeType.toLowerCase().startsWith("audio/") ? "audio" : "video",
+        uri: m.uri,
+        mime_type: m.mimeType,
+      });
+    }
+    const priorBlock =
+      includePrimaryAndPrior && params.priorSummary?.trim()
+        ? `\n\nPRIOR DIAGNOSTIC SUMMARY (update/refine based on the new evidence below):\n${params.priorSummary.trim()}`
+        : "";
+    const prompt = `Re-evaluate and refine the vehicle noise diagnosis by integrating ALL newly submitted recordings and owner findings with the earlier session evidence.
+
+VEHICLE CONTEXT:
+- Vehicle: ${formatVehicleSummaryLine(params.vehicle)}${
+      params.vehicle.notes?.trim()
+        ? `\n- Vehicle History / Mod Notes: ${params.vehicle.notes.trim()}`
+        : ""
+    }
+- Primary Placement: ${zoneLabel} | Conditions: ${conditionsText}${telemetryLine}${priorBlock}
+
+NEWLY ADDED EVIDENCE TO INCORPORATE:
+${clipLines.length > 0 ? clipLines.join("\n") : "- No new media clips attached; new owner observations provided below."}
+- Additional Owner Context / Test Findings: ${trimmedContext || "None provided"}${modelKnowledgeBlock}${recallsBlock}${workshopBlock}
+
+INSTRUCTIONS:
+1. Analyze every newly attached audio/video recording and correlate it with the earlier evidence and newly reported symptoms or test results.
+2. Adjust \`pinpointed_source_area\`, \`urgency_level\`, and \`probable_causes\` likelihood percentages honestly based on whether the new evidence confirms, narrows down, or rules out earlier candidates.
+3. Update \`audio_summary\`, \`visual_summary\`, \`timeline_moments\`, and \`troubleshooting_steps\` so the refreshed report reflects the full picture (cite any matching factory manual WIS codes or TSBs).
+4. Strictly respect any aftermarket conversions, deletes, or modifications noted on the vehicle (e.g., if ABC hydraulics were converted to Strutmasters coil springs, NEVER suggest deleted ABC struts/accumulators/valve blocks).`;
+
+    parts.push({ type: "text", text: prompt });
+    return parts;
+  };
+
+  const callInteractions = async (useChain: boolean) => {
+    const payload: Record<string, unknown> = {
+      model,
+      system_instruction: SYSTEM_INSTRUCTION,
+      input: buildInputParts(!useChain),
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: buildDiagnosticReportSchema(),
+      },
+    };
+    if (useChain && params.previousInteractionId) {
+      payload.previous_interaction_id = params.previousInteractionId;
+    }
+    const res = await fetch(`${BASE_URL}/v1beta/interactions`, {
+      method: "POST",
+      headers: {
+        "x-goog-api-key": apiKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+    const text = await res.text();
+    return { ok: res.ok, status: res.status, text };
+  };
+
+  let response = await callInteractions(Boolean(params.previousInteractionId));
+  if (
+    !response.ok &&
+    params.previousInteractionId &&
+    (params.primaryMedia || params.priorSummary)
+  ) {
+    // Fallback if previous interaction expired or cannot chain with schema
+    response = await callInteractions(false);
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      `Re-analysis failed (HTTP ${response.status}): ${extractGoogleError(response.text)}`
+    );
+  }
+
+  const parsed = parseInteractionResponse(response.text);
+  const report = parseDiagnosticReport(parsed.text);
+  return {
+    interactionId: parsed.interactionId || params.previousInteractionId || "",
+    report,
+    modelUsed: model,
+  };
+}
+
 export async function askFollowUp(params: {
   previousInteractionId: string;
   question: string;
+  media?: UploadedMediaPart[];
   workshopLibraryKey?: string | null;
   coilConverted?: boolean;
   model?: string | null;
 }): Promise<{ interactionId: string; replyText: string }> {
   const apiKey = requireApiKey();
   const model = sanitizeModel(params.model);
+  const media = params.media ?? [];
+
+  const baseQuestion =
+    params.question.trim() ||
+    "Please analyze the attached recording(s) in the context of our diagnosis.";
+  const attachmentNotes =
+    media.length > 0
+      ? `\n\nATTACHED FOLLOW-UP RECORDINGS:\n${media
+          .map((m, idx) => {
+            const kind = m.mimeType.toLowerCase().startsWith("audio/")
+              ? "Audio"
+              : "Video";
+            const ac = m.acousticSummary
+              ? ` | On-device FFT: ${m.acousticSummary}`
+              : "";
+            return `- Attachment ${idx + 1}: ${m.fileName || `clip-${idx + 1}`} (${kind}, ${m.mimeType})${ac}`;
+          })
+          .join("\n")}`
+      : "";
 
   const key = params.workshopLibraryKey?.trim() || "";
-  let enrichedQuestion = params.question.trim();
+  let enrichedQuestion = `${baseQuestion}${attachmentNotes}`;
   if (key) {
     const ragQuery = params.coilConverted
-      ? `${enrichedQuestion} strutmasters abc delete`
-      : enrichedQuestion;
+      ? `${baseQuestion} strutmasters abc delete`
+      : baseQuestion;
     const rag = await searchWorkshopLibraryChunks(key, ragQuery, 5);
     if (rag.snippets.length > 0) {
       const ctxLines = rag.snippets
@@ -447,6 +664,23 @@ export async function askFollowUp(params: {
     }
   }
 
+  const inputPayload: unknown =
+    media.length > 0
+      ? [
+          ...media.map((m) => ({
+            type: m.mimeType.toLowerCase().startsWith("audio/")
+              ? "audio"
+              : "video",
+            uri: m.uri,
+            mime_type: m.mimeType,
+          })),
+          {
+            type: "text",
+            text: enrichedQuestion,
+          },
+        ]
+      : enrichedQuestion;
+
   const res = await fetch(`${BASE_URL}/v1beta/interactions`, {
     method: "POST",
     headers: {
@@ -457,7 +691,7 @@ export async function askFollowUp(params: {
       model,
       previous_interaction_id: params.previousInteractionId,
       system_instruction: FOLLOW_UP_SYSTEM_INSTRUCTION,
-      input: enrichedQuestion,
+      input: inputPayload,
     }),
   });
 

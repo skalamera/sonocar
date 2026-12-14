@@ -175,3 +175,18 @@ export async function analyzeVideoAudioInBrowser(
     windClippingDetected: quality.severity === "SEVERE",
   };
 }
+
+export async function summarizeBlobAcoustics(file: Blob): Promise<string> {
+  const { samples, sampleRateHz } = await extractMonoPcmInBrowser(file);
+  if (samples.length === 0) return "";
+  const t = analyzePcm(samples, sampleRateHz);
+  const parts = [
+    `Peak ${Math.round(t.dominantFrequencyHz)} Hz`,
+    t.isRhythmic && t.estimatedPulseHz !== null
+      ? `Rhythmic ${t.estimatedPulseHz} Hz`
+      : "Continuous",
+    t.acousticCharacter,
+    `Bands L:${Math.round(t.lowBandRatio * 100)}% M:${Math.round(t.midBandRatio * 100)}% H:${Math.round(t.highBandRatio * 100)}%`,
+  ];
+  return parts.join(" · ");
+}
