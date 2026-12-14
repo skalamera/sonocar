@@ -1,6 +1,13 @@
 package com.sonocar.app.ui.screens
 
+import android.content.ClipData
 import android.content.Intent
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import com.sonocar.app.report.ReportPdfGenerator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,6 +64,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,12 +120,14 @@ fun ReportScreen(
     onSendChat: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val activeRun = (analysisState as? AnalysisProgressState.Running)?.takeIf { it.sessionId == session.id }
     val thisError = (analysisState as? AnalysisProgressState.Error)?.takeIf { it.sessionId == session.id }
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
     var seekRequest by remember { mutableStateOf<Pair<Long, Double>?>(null) }
+    var isExportingPdf by remember { mutableStateOf(false) }
 
     val triggerSeek: (Double) -> Unit = { sec ->
         seekRequest = System.nanoTime() to sec
@@ -149,16 +159,45 @@ fun ReportScreen(
                     }
                 },
                 actions = {
-                    if (session.report != null) {
+                    if (session.report != null || session.telemetry != null) {
                         IconButton(
+                            enabled = !isExportingPdf,
                             onClick = {
-                                val text = formatShareText(session)
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "SonoCar Diagnosis: ${session.report.headline}")
-                                    putExtra(Intent.EXTRA_TEXT, text)
+                                if (isExportingPdf) return@IconButton
+                                isExportingPdf = true
+                                scope.launch {
+                                    runCatching {
+                                        val pdfFile = withContext(Dispatchers.IO) {
+                                            ReportPdfGenerator.generatePdf(context, session)
+                                        }
+                                        val uri = FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.fileprovider",
+                                            pdfFile
+                                        )
+                                        val subjectTitle = session.report?.headline?.takeIf { it.isNotBlank() }
+                                            ?: session.vehicle.displayName()
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/pdf"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            putExtra(Intent.EXTRA_SUBJECT, "SonoCar Report: $subjectTitle")
+                                            putExtra(
+                                                Intent.EXTRA_TEXT,
+                                                "Attached: SonoCar diagnostic report PDF for ${session.vehicle.displayName()}."
+                                            )
+                                            clipData = ClipData.newRawUri("SonoCar Diagnostic Report", uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, "Share SonoCar PDF Report"))
+                                    }.onFailure { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "Could not generate PDF: ${err.message ?: "Unknown error"}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                    isExportingPdf = false
                                 }
-                                context.startActivity(Intent.createChooser(intent, "Share Diagnostic Report"))
                             },
                             modifier = Modifier
                                 .size(38.dp)
@@ -166,7 +205,20 @@ fun ReportScreen(
                                 .background(GlassSurfaceElevated.copy(alpha = 0.75f))
                                 .border(1.dp, HairlineBorder, CircleShape)
                         ) {
-                            Icon(Icons.Rounded.Share, contentDescription = "Share Report", tint = CyanPrimary, modifier = Modifier.size(18.dp))
+                            if (isExportingPdf) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = CyanPrimary
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Rounded.Share,
+                                    contentDescription = "Share PDF Report",
+                                    tint = CyanPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                         Spacer(Modifier.width(8.dp))
                     }
@@ -1112,32 +1164,6 @@ private fun AskMechanicSection(
                     )
                 }
             }
-        }
-    }
-}
-
-private fun formatShareText(session: DiagnosticSession): String {
-    val report = session.report ?: return ""
-    return buildString {
-        appendLine("SonoCar Diagnostic Report")
-        appendLine("Vehicle: ${session.vehicle.summaryLine()}")
-        appendLine("Zone: ${session.context.zone.label}")
-        appendLine()
-        appendLine("${report.headline} [${report.urgencyLevel.label}]")
-        appendLine("Source Area: ${report.pinpointedSourceArea}")
-        appendLine("Verdict: ${report.driveabilityVerdict}")
-        appendLine()
-        appendLine("Audio Summary: ${report.audioSummary}")
-        appendLine("Visual Summary: ${report.visualSummary}")
-        appendLine()
-        appendLine("Probable Causes:")
-        report.probableCauses.forEach {
-            appendLine("- ${it.name} (${it.likelihoodPercent}%): ${it.explanation} [DIY: ${it.diyCostRange}, Shop: ${it.shopCostRange}]")
-        }
-        appendLine()
-        appendLine("Troubleshooting Steps:")
-        report.troubleshootingSteps.forEach {
-            appendLine("${it.stepNumber}. ${it.title}: ${it.instructions}")
         }
     }
 }

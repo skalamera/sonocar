@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   Circle,
+  Loader2,
   Play,
   RefreshCw,
   Send,
@@ -20,7 +21,6 @@ import {
   RECORDING_ZONES,
   URGENCY_LABELS,
   formatVehicleDisplayName,
-  formatVehicleSummaryLine,
   type AcousticTelemetry,
   type DiagnosticReport,
   type DiagnosticSession,
@@ -70,7 +70,8 @@ export function ReportView({
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [currentPosMs, setCurrentPosMs] = useState(0);
   const [activeTab, setActiveTab] = useState<number>(0);
-  const [copiedToast, setCopiedToast] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [pdfSavedToast, setPdfSavedToast] = useState(false);
 
   useEffect(() => {
     if (!videoBlob) {
@@ -102,23 +103,50 @@ export function ReportView({
     RECORDING_ZONES.find((z) => z.id === session.context.zone)?.label ??
     session.context.zone;
 
-  const handleShare = async () => {
-    const text = formatShareText(session);
-    if (typeof navigator !== "undefined" && navigator.share) {
-      try {
-        await navigator.share({
-          title: `SonoCar Diagnosis: ${session.report?.headline ?? ""}`,
-          text,
-        });
-        return;
-      } catch {
-        // Fallback to clipboard
+  const handleSharePdf = async () => {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const { generateReportPdfBlob } = await import("@/lib/pdf/reportPdf");
+      const { blob, fileName } = generateReportPdfBlob(session);
+      const pdfFile = new File([blob], fileName, { type: "application/pdf" });
+
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.canShare &&
+        navigator.canShare({ files: [pdfFile] })
+      ) {
+        try {
+          await navigator.share({
+            files: [pdfFile],
+            title: `SonoCar Report: ${
+              session.report?.headline || formatVehicleDisplayName(session.vehicle)
+            }`,
+            text: `SonoCar diagnostic report PDF for ${formatVehicleDisplayName(
+              session.vehicle
+            )}.`,
+          });
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.name === "AbortError") {
+            return;
+          }
+          // Fall through to direct download
+        }
       }
-    }
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      await navigator.clipboard.writeText(text).catch(() => {});
-      setCopiedToast(true);
-      window.setTimeout(() => setCopiedToast(false), 2200);
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      setPdfSavedToast(true);
+      window.setTimeout(() => setPdfSavedToast(false), 2400);
+    } finally {
+      setExportingPdf(false);
     }
   };
 
@@ -148,22 +176,28 @@ export function ReportView({
             </div>
           </div>
 
-          {session.report && (
+          {(session.report || session.telemetry) && (
             <button
               type="button"
-              onClick={handleShare}
-              aria-label="Share diagnostic report"
-              className="flex h-9 items-center gap-1.5 rounded-full border border-[#1E2B3E] bg-[#151E2E]/80 px-3 text-xs font-semibold text-[#00E5FF] hover:border-[#00E5FF]/50"
+              disabled={exportingPdf}
+              onClick={handleSharePdf}
+              aria-label="Share diagnostic report PDF"
+              className="flex h-9 items-center gap-1.5 rounded-full border border-[#1E2B3E] bg-[#151E2E]/80 px-3 text-xs font-semibold text-[#00E5FF] hover:border-[#00E5FF]/50 disabled:opacity-60"
             >
-              {copiedToast ? (
+              {exportingPdf ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>PDF...</span>
+                </>
+              ) : pdfSavedToast ? (
                 <>
                   <Check className="h-3.5 w-3.5 text-[#10B981]" />
-                  <span className="text-[#10B981]">Copied</span>
+                  <span className="text-[#10B981]">PDF Saved</span>
                 </>
               ) : (
                 <>
                   <Share2 className="h-3.5 w-3.5" />
-                  <span>Share</span>
+                  <span>Share PDF</span>
                 </>
               )}
             </button>
@@ -876,35 +910,4 @@ function AskMechanicTab({
       </div>
     </div>
   );
-}
-
-function formatShareText(session: DiagnosticSession): string {
-  const report = session.report;
-  if (!report) return "";
-  const zoneLabel =
-    RECORDING_ZONES.find((z) => z.id === session.context.zone)?.label ??
-    session.context.zone;
-  return [
-    "SonoCar Diagnostic Report",
-    `Vehicle: ${formatVehicleSummaryLine(session.vehicle)}`,
-    `Zone: ${zoneLabel}`,
-    "",
-    `${report.headline} [${URGENCY_LABELS[report.urgency_level]}]`,
-    `Source Area: ${report.pinpointed_source_area}`,
-    `Verdict: ${report.driveability_verdict}`,
-    "",
-    `Audio Summary: ${report.audio_summary}`,
-    `Visual Summary: ${report.visual_summary}`,
-    "",
-    "Probable Causes:",
-    ...report.probable_causes.map(
-      (c) =>
-        `- ${c.name} (${c.likelihood_percent}%): ${c.explanation} [DIY: ${c.diy_cost_range}, Shop: ${c.shop_cost_range}]`
-    ),
-    "",
-    "Troubleshooting Steps:",
-    ...report.troubleshooting_steps.map(
-      (s) => `${s.step_number}. ${s.title}: ${s.instructions}`
-    ),
-  ].join("\n");
 }
