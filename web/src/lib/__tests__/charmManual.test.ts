@@ -149,4 +149,33 @@ describe("charmManual HTML parsing and scoring", () => {
     );
     expect(beltScore).toBeGreaterThan(8);
   });
+
+  it("suppresses Active Body Control paths when excludeAbc is active", () => {
+    const tokens = tokenizeText("wheel well clunk over bumps control arm ball joint");
+    const expanded = expandDiagnosticTokens(tokens);
+
+    const abcScore = scoreTocEntry(
+      {
+        relativePath:
+          "Steering%20and%20Suspension/Suspension/Suspension%20Control%20(%20Automatic%20-%20Electronic%20)/Accumulator/",
+        title: "Accumulator",
+      },
+      tokens,
+      expanded,
+      { excludeAbc: true }
+    );
+    const armScore = scoreTocEntry(
+      {
+        relativePath:
+          "Steering%20and%20Suspension/Suspension/Control%20Arm/",
+        title: "Control Arm",
+      },
+      tokens,
+      expanded,
+      { excludeAbc: true }
+    );
+
+    expect(abcScore).toBeLessThan(0);
+    expect(armScore).toBeGreaterThan(abcScore);
+  });
 });

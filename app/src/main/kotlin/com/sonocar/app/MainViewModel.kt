@@ -267,13 +267,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val model = settingsRepo.getSelectedModel()
                 val dossier = VehicleKnowledgeRegistry.match(vehicle)
+                val coilConverted = VehicleKnowledgeRegistry.hasAbcCoilConversion(vehicle)
                 val workshopKey = VehicleKnowledgeRegistry.resolveWorkshopKey(vehicle)
+                val suspensionHint = if (
+                    coilConverted &&
+                    (context.zone == RecordingZone.WHEEL_BRAKES || context.zone == RecordingZone.UNDERBODY_EXHAUST)
+                ) "control arm ball joint steering pump shock" else ""
                 val workshopQuery = listOf(
                     context.zone.label,
                     context.conditions.joinToString(", ") { it.label },
                     telemetry.acousticCharacter,
                     "${telemetry.dominantFrequencyHz.toInt()} Hz",
-                    context.notes
+                    context.notes,
+                    if (coilConverted) "strutmasters abc delete" else "",
+                    suspensionHint
                 ).filter { it.isNotBlank() }.joinToString(" ")
 
                 _analysisState.value = AnalysisProgressState.Running(
@@ -380,8 +387,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val model = session.modelUsed ?: settingsRepo.getSelectedModel()
                 val wKey = VehicleKnowledgeRegistry.resolveWorkshopKey(session.vehicle)
+                val coilConverted = VehicleKnowledgeRegistry.hasAbcCoilConversion(session.vehicle)
+                val queryForCharm = if (coilConverted) "$trimmed strutmasters abc delete" else trimmed
                 val snippets = if (wKey.isNotEmpty()) {
-                    workshopClient.searchChunks(wKey, trimmed, 5)
+                    workshopClient.searchChunks(wKey, queryForCharm, 5)
                 } else emptyList()
                 val res = geminiClient.askFollowUp(
                     previousInteractionId = interactionId,

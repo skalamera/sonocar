@@ -14,6 +14,7 @@ import {
 } from "@/lib/server/geminiParser";
 import {
   formatDossierForPrompt,
+  hasAbcCoilConversion,
   matchVehicleDossier,
   resolveDefaultWorkshopKey,
 } from "@/lib/vehicleKnowledge";
@@ -35,6 +36,7 @@ Be candid about uncertainty when visual coverage is partial, prioritize vehicle 
 
 const FOLLOW_UP_SYSTEM_INSTRUCTION = `You are an ASE Master Automotive Technician continuing a diagnostic session for a vehicle noise video.
 Answer the owner's follow-up question concisely and practically based on the video, audio, and diagnostic findings from earlier in this interaction.
+Always respect any aftermarket conversions, deletes, or modifications on the vehicle (for example, if factory ABC hydraulics were converted to Strutmasters coil springs/shocks, never revert to recommending deleted ABC struts or accumulators).
 Include clear safety warnings whenever inspecting under the hood, near belts/fans, or under a raised vehicle.`;
 
 function requireApiKey(): string {
@@ -262,13 +264,22 @@ export async function diagnoseVideo(params: {
     : "";
 
   const dossier = matchVehicleDossier(params.vehicle);
+  const coilConverted = hasAbcCoilConversion(params.vehicle);
   const workshopKey = resolveDefaultWorkshopKey(params.vehicle);
+  const suspensionHint =
+    coilConverted &&
+    (params.context.zone === "WHEEL_BRAKES" ||
+      params.context.zone === "UNDERBODY_EXHAUST")
+      ? "control arm ball joint steering pump shock"
+      : "";
   const workshopQuery = [
     zoneLabel,
     conditionsText,
     params.telemetry.acousticCharacter,
     `${Math.round(params.telemetry.dominantFrequencyHz)} Hz`,
     params.context.notes.trim(),
+    coilConverted ? "strutmasters abc delete" : "",
+    suspensionHint,
   ]
     .filter(Boolean)
     .join(" ");
@@ -341,7 +352,8 @@ INSTRUCTIONS:
 4. Reference specific timestamps in seconds (\`timestamp_sec\`) in \`timeline_moments\` where the noise spikes or where camera angle reveals the source.
 5. Provide safe, practical step-by-step DIY verification checks (\`troubleshooting_steps\`) with explicit safety warnings (e.g., never touch moving belts/fans, use jack stands, let exhaust cool).
 6. Set \`urgency_level\` conservatively if brake, steering, suspension, overheating, or severe internal engine knock (rod knock) symptoms are present.
-7. When Factory Workshop Manual Excerpts or Model-Specific Reference notes are supplied, weave matching factory procedure codes/TSBs, fastener torque specs, or component checks directly into your \`explanation\` and \`troubleshooting_steps\`.`;
+7. When Factory Workshop Manual Excerpts or Model-Specific Reference notes are supplied, weave matching factory procedure codes/TSBs, fastener torque specs, or component checks directly into your \`explanation\` and \`troubleshooting_steps\`.
+8. Strictly respect any aftermarket conversions, deletes, or modifications listed in Vehicle History / Mod Notes or the Model-Specific Reference (for example, if ABC hydraulic suspension was converted to coil springs/Strutmasters, NEVER suggest removed ABC hydraulic struts, accumulators, valve blocks, or pulsation dampers as causes).`;
 
   const res = await fetch(`${BASE_URL}/v1beta/interactions`, {
     method: "POST",
@@ -400,6 +412,7 @@ export async function askFollowUp(params: {
   previousInteractionId: string;
   question: string;
   workshopLibraryKey?: string | null;
+  coilConverted?: boolean;
   model?: string | null;
 }): Promise<{ interactionId: string; replyText: string }> {
   const apiKey = requireApiKey();
@@ -408,7 +421,10 @@ export async function askFollowUp(params: {
   const key = params.workshopLibraryKey?.trim() || "";
   let enrichedQuestion = params.question.trim();
   if (key) {
-    const rag = await searchWorkshopLibraryChunks(key, enrichedQuestion, 5);
+    const ragQuery = params.coilConverted
+      ? `${enrichedQuestion} strutmasters abc delete`
+      : enrichedQuestion;
+    const rag = await searchWorkshopLibraryChunks(key, ragQuery, 5);
     if (rag.snippets.length > 0) {
       const ctxLines = rag.snippets
         .map(

@@ -24,6 +24,7 @@ import {
 } from "@/lib/models";
 import {
   formatWorkshopLabel,
+  hasAbcCoilConversion,
   matchVehicleDossier,
 } from "@/lib/vehicleKnowledge";
 import { extractMonoPcmInBrowser } from "@/lib/audio/videoAnalyzer";
@@ -541,13 +542,28 @@ export function ContextSetupView({
                 trim,
                 engine,
                 mileage,
+                notes: session.vehicle.notes,
               });
-              if (!matched && !workshopLibraryKey) return null;
+              const coilConverted = hasAbcCoilConversion({
+                year,
+                make,
+                model,
+                trim,
+                engine,
+                mileage,
+                notes: session.vehicle.notes,
+              });
+              if (!matched && !coilConverted && !workshopLibraryKey) return null;
               return (
                 <div className="mb-3 flex flex-wrap gap-1.5">
                   {matched && (
                     <span className="inline-flex items-center rounded-full border border-[#00E5FF]/40 bg-[#00E5FF]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#00E5FF]">
                       {matched.chassisCode} Diagnostic Profile Active
+                    </span>
+                  )}
+                  {coilConverted && (
+                    <span className="inline-flex items-center rounded-full border border-[#10B981]/45 bg-[#10B981]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#10B981]">
+                      Coilover / ABC Delete
                     </span>
                   )}
                   {workshopLibraryKey && (

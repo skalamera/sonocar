@@ -298,6 +298,9 @@ fun GarageScreen(
                             if (dossier != null) {
                                 GaragePill("C215 / M275 Profile Active", CyanPrimary)
                             }
+                            if (VehicleKnowledgeRegistry.hasAbcCoilConversion(car)) {
+                                GaragePill("Coilover / ABC Delete", EmeraldSafe)
+                            }
                             if (car.workshopLibraryKey.isNotBlank()) {
                                 GaragePill(
                                     VehicleKnowledgeRegistry.formatWorkshopBadge(car.workshopLibraryKey),
@@ -745,6 +748,43 @@ private fun VehicleEditorDialog(
                     maxLines = 3,
                     colors = SleekTextFieldColors()
                 )
+                if (make.contains("mercedes", ignoreCase = true) ||
+                    model.contains("cl", ignoreCase = true) ||
+                    notes.contains("abc", ignoreCase = true) ||
+                    notes.contains("strutmasters", ignoreCase = true)
+                ) {
+                    val converted = VehicleKnowledgeRegistry.hasAbcCoilConversion(
+                        VehicleProfile(make = make, model = model, trim = trim, notes = notes)
+                    )
+                    FilterChip(
+                        selected = converted,
+                        onClick = {
+                            notes = if (converted) {
+                                notes.replace(VehicleKnowledgeRegistry.STRUTMASTERS_NOTE_SNIPPET, "")
+                                    .replace(Regex("\\s*·\\s*$"), "")
+                                    .replace(Regex("^\\s*·\\s*"), "")
+                                    .trim()
+                            } else {
+                                if (notes.isBlank()) VehicleKnowledgeRegistry.STRUTMASTERS_NOTE_SNIPPET
+                                else "${notes.trim()} · ${VehicleKnowledgeRegistry.STRUTMASTERS_NOTE_SNIPPET}"
+                            }
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = if (converted) EmeraldSafe else TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                "Strutmasters / Coilover (ABC Deleted)",
+                                color = if (converted) EmeraldSafe else TextSecondary
+                            )
+                        }
+                    )
+                }
             }
         },
         confirmButton = {

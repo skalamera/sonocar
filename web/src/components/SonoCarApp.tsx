@@ -10,7 +10,10 @@ import type {
   RecordingZone,
   VehicleProfile,
 } from "@/lib/models";
-import { resolveDefaultWorkshopKey } from "@/lib/vehicleKnowledge";
+import {
+  hasAbcCoilConversion,
+  resolveDefaultWorkshopKey,
+} from "@/lib/vehicleKnowledge";
 import {
   extractMonoPcmInBrowser,
   extractVideoMetadataAndThumbnail,
@@ -562,6 +565,7 @@ export function SonoCarApp({
           previousInteractionId: session.interactionId,
           question,
           workshopLibraryKey: resolveDefaultWorkshopKey(session.vehicle),
+          coilConverted: hasAbcCoilConversion(session.vehicle),
           model: session.modelUsed || selectedModel,
         }),
       });

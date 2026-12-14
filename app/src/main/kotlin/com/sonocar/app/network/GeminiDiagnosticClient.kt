@@ -364,6 +364,7 @@ class GeminiDiagnosticClient {
             5. Provide safe, practical step-by-step DIY verification checks (`troubleshooting_steps`) with explicit safety warnings (e.g., never touch moving belts/fans, use jack stands, let exhaust cool).
             6. Set `urgency_level` conservatively if brake, steering, suspension, overheating, or severe internal engine knock (rod knock) symptoms are present.
             7. When Factory Workshop Manual Excerpts or Model-Specific Reference notes are supplied, weave matching factory procedure codes/TSBs, fastener torque specs, or component checks directly into your `explanation` and `troubleshooting_steps`.
+            8. Strictly respect any aftermarket conversions, deletes, or modifications listed in Vehicle History / Mod Notes or the Model-Specific Reference (for example, if ABC hydraulic suspension was converted to coil springs/Strutmasters, NEVER suggest removed ABC hydraulic struts, accumulators, valve blocks, or pulsation dampers as causes).
         """.trimIndent()
     }
 
@@ -536,6 +537,7 @@ class GeminiDiagnosticClient {
         private val FOLLOW_UP_SYSTEM_INSTRUCTION = """
             You are an ASE Master Automotive Technician continuing a diagnostic session for a vehicle noise video.
             Answer the owner's follow-up question concisely and practically based on the video, audio, and diagnostic findings from earlier in this interaction.
+            Always respect any aftermarket conversions, deletes, or modifications on the vehicle (for example, if factory ABC hydraulics were converted to Strutmasters coil springs/shocks, never revert to recommending deleted ABC struts or accumulators).
             Include clear safety warnings whenever inspecting under the hood, near belts/fans, or under a raised vehicle.
         """.trimIndent()
     }

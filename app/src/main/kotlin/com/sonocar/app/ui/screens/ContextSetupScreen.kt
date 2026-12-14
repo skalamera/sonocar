@@ -623,7 +623,8 @@ fun ContextSetupScreen(
                     notes = vehicleNotes
                 )
                 val matchedDossier = VehicleKnowledgeRegistry.match(previewVehicle)
-                if (matchedDossier != null || workshopLibraryKey.isNotBlank()) {
+                val coilConverted = VehicleKnowledgeRegistry.hasAbcCoilConversion(previewVehicle)
+                if (matchedDossier != null || coilConverted || workshopLibraryKey.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -642,6 +643,22 @@ fun ContextSetupScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = CyanPrimary
+                                )
+                            }
+                        }
+                        if (coilConverted) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(EmeraldSafe.copy(alpha = 0.12f))
+                                    .border(1.dp, EmeraldSafe.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "Coilover / ABC Delete",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = EmeraldSafe
                                 )
                             }
                         }

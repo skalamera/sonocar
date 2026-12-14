@@ -27,6 +27,9 @@ object VehicleKnowledgeRegistry {
     const val CL600_2003_CHARM_URL =
         "https://charm.li/Mercedes%20Benz/2003/CL%20600%20%28215.376%29%20V12-5.5L%20Turbo%20%28275.950%29/"
 
+    const val STRUTMASTERS_NOTE_SNIPPET =
+        "Converted ABC hydraulic suspension to Strutmasters coil springs & shocks (ABC deleted)"
+
     val CL600_2003_PRESET = VehicleProfile(
         id = "preset-2003-cl600-c215",
         year = "2003",
@@ -103,6 +106,48 @@ object VehicleKnowledgeRegistry {
         }
     )
 
+    private val abcConversionRegex = Regex(
+        """\b(strutmasters|coilover|coil[- ]?over|coil[- ]?spring|coil conversion|abc[- ]?delete|abc[- ]?bypass|abc[- ]?conversion|abc removed|converted[^.\n]{0,30}abc|regular shocks|passive shocks|non-?abc|no abc)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun hasAbcCoilConversion(vehicle: VehicleProfile): Boolean {
+        val text = "${vehicle.notes} ${vehicle.trim} ${vehicle.model}"
+        return abcConversionRegex.containsMatchIn(text)
+    }
+
+    private fun toCoilConvertedDossier(base: VehicleDossier): VehicleDossier {
+        val retainedEngineSignatures = base.knownAcousticSignatures.drop(2)
+        val coilSignatures = listOf(
+            KnownAcousticSignature(
+                symptom = "Clunk, knock, or rattle over bumps, potholes, or driveway dips",
+                frequencyOrCadence = "Low-to-mid impulse over road joints or body roll",
+                likelyComponent = "Strutmasters / Coilover Top Strut Mounts & Bushings, Lower Strut Fork Bolt, C215 Front Control/Thrust Arm Ball Joints & Hydro-Bushings, or Sway Bar End Links",
+                distinguishingCheck = "Check upper strut mount center nut & perch isolator under the hood for play/creaking, pry-test lower ball joints and front thrust arm bushings, and verify lower shock clevis bolts are tight."
+            ),
+            KnownAcousticSignature(
+                symptom = "RPM- or steering-dependent whir or whine from front of engine",
+                frequencyOrCadence = "300–1,500 Hz harmonic hum/whir varying with engine RPM or steering load",
+                likelyComponent = "Power Steering Pump (single-stage PS conversion or looped ABC tandem pump half), Serpentine Idler/Tensioner Pulley, or Water-Cooled Alternator",
+                distinguishingCheck = "Turn steering wheel lock-to-lock at idle — pitch/volume change or foaming reservoir confirms PS pump / low fluid / aeration vs. steady belt idler/alternator bearing noise."
+            )
+        )
+        val engineLabel = if (base.id.contains("m137")) "M137" else "M275"
+        return base.copy(
+            id = "${base.id}-coil",
+            displayName = "${base.displayName.removeSuffix(")")} · Coil-Spring / ABC Delete)",
+            suspensionSystem = "Converted from ABC to aftermarket passive coil springs & shocks (e.g., Strutmasters conversion kit) — factory ABC hydraulic struts, nitrogen accumulators, and valve blocks are REMOVED",
+            diagnosticGuidance = listOf(
+                "ABC REMOVED (Coil-Spring Conversion): Do NOT diagnose factory ABC hydraulic struts, ABC nitrogen accumulators, ABC valve blocks, or ABC pulsation damper unless the owner states the original tandem pump's ABC side is still looped on the belt.",
+                "Tandem Pump vs. Single Power Steering Pump Check: Many Strutmasters conversions either swap to an S500/CL500 single-stage power steering pump or loop the ABC half of the tandem pump; an engine-bay whine tracking RPM/steering should be checked at the power steering pump, serpentine idler/tensioner pulleys, and water-cooled alternator.",
+                "C215 Mechanical Suspension & Strut Conversion Checks: With passive coil/shock assemblies (Strutmasters), clunks, rattles, or creaks over bumps typically come from upper strut top mounts/bushings, coil spring seat isolators, lower strut fork bolts, C215 front lower control arm / thrust arm ball joints & hydro-bushings, tie rod ends, or aftermarket sway bar end links (if installed).",
+                "Uphill / Load Faults on $engineLabel: High-load uphill hesitation, metallic ping, or low-frequency shudder often points to $engineLabel ignition coil pack rails (left/right bank), ignition voltage transformer (~180V), Bosch 010 charge-air intercooler pump heat-soak, or collapsed hydraulic motor mounts.",
+                "Water-Cooled Alternator & Serpentine Drive: $engineLabel uses a liquid-cooled alternator and plastic idler/deflection pulleys on a single serpentine belt; bearing chirp/squeal should be isolated with belt briefly removed."
+            ),
+            knownAcousticSignatures = coilSignatures + retainedEngineSignatures
+        )
+    }
+
     fun match(vehicle: VehicleProfile): VehicleDossier? {
         val makeNorm = vehicle.make.trim().lowercase()
         val modelNorm = vehicle.model.trim().lowercase()
@@ -121,11 +166,12 @@ object VehicleKnowledgeRegistry {
         if (!looksMercedes || !looksCl600) return null
 
         val yearInt = vehicle.year.trim().toIntOrNull()
-        return if (yearInt != null && yearInt in 2000..2002 && !engineNorm.contains("275") && !engineNorm.contains("biturbo")) {
+        val base = if (yearInt != null && yearInt in 2000..2002 && !engineNorm.contains("275") && !engineNorm.contains("biturbo")) {
             cl600C215M137Dossier
         } else {
             cl600C215M275Dossier
         }
+        return if (hasAbcCoilConversion(vehicle)) toCoilConvertedDossier(base) else base
     }
 
     fun formatWorkshopBadge(key: String): String {

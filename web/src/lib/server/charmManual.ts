@@ -460,7 +460,8 @@ export function expandDiagnosticTokens(rawTokens: string[]): string[] {
 export function scoreTocEntry(
   entry: { relativePath: string; title: string },
   queryTokens: string[],
-  expandedTokens: string[]
+  expandedTokens: string[],
+  options?: { excludeAbc?: boolean }
 ): number {
   const decodedPath = safeDecodeSegment(entry.relativePath);
   const segments = decodedPath.split("/").filter(Boolean);
@@ -468,6 +469,17 @@ export function scoreTocEntry(
 
   const pathTokenSet = new Set(tokenizeText(`${decodedPath} ${entry.title}`));
   const leafTokenSet = new Set(tokenizeText(`${leafSegment} ${entry.title}`));
+
+  const lowerPath = decodedPath.toLowerCase();
+  if (
+    options?.excludeAbc &&
+    (lowerPath.includes("suspension control ( automatic - electronic )") ||
+      lowerPath.includes("active body control") ||
+      lowerPath.includes("pulsation damper") ||
+      lowerPath.includes("accumulator"))
+  ) {
+    return -10;
+  }
 
   let score = 0;
   let exactHits = 0;
@@ -493,7 +505,6 @@ export function scoreTocEntry(
 
   if (score <= 0) return 0;
 
-  const lowerPath = decodedPath.toLowerCase();
   if (
     lowerPath.includes("testing and inspection") ||
     lowerPath.includes("symptom") ||
@@ -815,6 +826,9 @@ async function resolveLeafSnippets(
   ];
 }
 
+const ABC_DELETE_QUERY_RE =
+  /\b(strutmasters|coilover|coil[- ]?over|coil[- ]?spring|coil conversion|abc[- ]?delete|abc[- ]?bypass|abc[- ]?conversion|abc removed|regular shocks|passive shocks|non-?abc|no abc)\b/i;
+
 export async function searchCharmManual(
   vehicleBaseUrl: string,
   query: string,
@@ -824,18 +838,26 @@ export async function searchCharmManual(
   const trimmedQuery = query.trim();
   if (!normalizedBase || !trimmedQuery) return [];
 
-  const entries = await getTocEntries(normalizedBase);
-  const queryTokens = tokenizeText(trimmedQuery);
-  const expandedTokens = expandDiagnosticTokens(queryTokens);
+  const excludeAbc = ABC_DELETE_QUERY_RE.test(trimmedQuery);
+  const rawTokens = tokenizeText(trimmedQuery);
+  const queryTokens = excludeAbc
+    ? rawTokens.filter(
+        (t) => !["abc", "strutmasters", "coilover", "delete", "removed"].includes(t)
+      )
+    : rawTokens;
+  const expandedTokens = expandDiagnosticTokens(queryTokens).filter(
+    (t) => !excludeAbc || !["accumulator", "damper"].includes(t)
+  );
 
   if (queryTokens.length === 0 && expandedTokens.length === 0) {
     return [];
   }
 
+  const entries = await getTocEntries(normalizedBase);
   const scored = entries
     .map((entry) => ({
       entry,
-      score: scoreTocEntry(entry, queryTokens, expandedTokens),
+      score: scoreTocEntry(entry, queryTokens, expandedTokens, { excludeAbc }),
     }))
     .filter((item) => item.score > 0.5)
     .sort((a, b) => b.score - a.score);

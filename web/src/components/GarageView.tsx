@@ -22,7 +22,9 @@ import {
 } from "@/lib/models";
 import {
   CL600_2003_PRESET,
+  STRUTMASTERS_NOTE_SNIPPET,
   formatWorkshopLabel,
+  hasAbcCoilConversion,
   isCharmManualUrl,
   matchVehicleDossier,
 } from "@/lib/vehicleKnowledge";
@@ -252,6 +254,11 @@ export function GarageView({
                       {dossier && (
                         <span className="inline-flex items-center rounded-full border border-[#00E5FF]/40 bg-[#00E5FF]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#00E5FF]">
                           {dossier.chassisCode} Profile Active
+                        </span>
+                      )}
+                      {hasAbcCoilConversion(car) && (
+                        <span className="inline-flex items-center rounded-full border border-[#10B981]/45 bg-[#10B981]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#10B981]">
+                          Coilover / ABC Delete
                         </span>
                       )}
                       {car.workshopLibraryKey &&
@@ -733,6 +740,48 @@ function VehicleEditorModal({
             placeholder="Vehicle history, recent repairs, or mods (optional)"
             className="w-full rounded-xl border border-[#1E2B3E] bg-[#151E2E]/75 px-3 py-2 text-xs text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#00E5FF] focus:outline-none"
           />
+
+          {(make.toLowerCase().includes("mercedes") ||
+            model.toLowerCase().includes("cl") ||
+            notes.toLowerCase().includes("abc") ||
+            notes.toLowerCase().includes("strutmasters")) && (() => {
+            const converted = hasAbcCoilConversion({
+              ...EMPTY_VEHICLE,
+              make,
+              model,
+              trim,
+              notes,
+            });
+            return (
+              <button
+                type="button"
+                onClick={() => {
+                  if (converted) {
+                    const cleaned = notes
+                      .replace(STRUTMASTERS_NOTE_SNIPPET, "")
+                      .replace(/\s*·\s*$/, "")
+                      .replace(/^\s*·\s*/, "")
+                      .trim();
+                    setNotes(cleaned);
+                  } else {
+                    setNotes(
+                      notes.trim()
+                        ? `${notes.trim()} · ${STRUTMASTERS_NOTE_SNIPPET}`
+                        : STRUTMASTERS_NOTE_SNIPPET
+                    );
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold transition ${
+                  converted
+                    ? "border-[#10B981]/60 bg-[#10B981]/18 text-[#10B981]"
+                    : "border-[#1E2B3E] bg-[#151E2E] text-[#94A3B8] hover:border-[#00E5FF]/45 hover:text-[#F8FAFC]"
+                }`}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                Strutmasters / Coil-Spring Conversion (ABC Deleted)
+              </button>
+            );
+          })()}
         </div>
 
         <div className="mt-5 flex justify-end gap-2">

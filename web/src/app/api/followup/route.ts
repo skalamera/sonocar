@@ -17,6 +17,7 @@ export async function POST(req: Request) {
       previousInteractionId?: string;
       question?: string;
       workshopLibraryKey?: string;
+      coilConverted?: boolean;
       model?: string;
     };
 
@@ -31,6 +32,7 @@ export async function POST(req: Request) {
       previousInteractionId: body.previousInteractionId.trim(),
       question: body.question.trim(),
       workshopLibraryKey: body.workshopLibraryKey,
+      coilConverted: Boolean(body.coilConverted),
       model: body.model,
     });
 
