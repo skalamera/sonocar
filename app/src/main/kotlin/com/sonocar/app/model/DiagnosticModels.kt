@@ -265,3 +265,19 @@ fun formatSupplementalSummary(
     }
     return "${parts.joinToString(" · ")} added"
 }
+
+fun resolveMomentClipIndex(
+    clipIndex: Int?,
+    modality: String,
+    clipIsAudioFlags: List<Boolean>
+): Int {
+    if (clipIsAudioFlags.size <= 1) return 0
+    if (clipIndex != null) {
+        return clipIndex.coerceIn(0, clipIsAudioFlags.lastIndex)
+    }
+    if ((modality == "video" || modality == "audio_and_video") && clipIsAudioFlags.firstOrNull() == true) {
+        val firstVideoIdx = clipIsAudioFlags.indexOfFirst { !it }
+        if (firstVideoIdx >= 0) return firstVideoIdx
+    }
+    return 0
+}

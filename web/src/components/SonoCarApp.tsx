@@ -170,6 +170,11 @@ function uploadBlobWithProgress(
   });
 }
 
+async function snapshotBlob(file: Blob, mimeType: string): Promise<Blob> {
+  const buf = await file.arrayBuffer();
+  return new Blob([buf], { type: mimeType || file.type || "video/mp4" });
+}
+
 export function SonoCarApp({
   initialAiConfigured,
 }: {
@@ -449,7 +454,8 @@ export function SonoCarApp({
               });
             }
           );
-          newBlobEntries.push({ id: attId, blob: f });
+          const storedBlob = await snapshotBlob(f, resolvedMime);
+          newBlobEntries.push({ id: attId, blob: storedBlob });
           uploadedAttachments.push({
             uri: uploaded.fileUri,
             mimeType: uploaded.fileMime || resolvedMime,
@@ -815,10 +821,12 @@ export function SonoCarApp({
       chatMessages: [...session.chatMessages, userMsg],
     };
     if (files.length > 0) {
-      const chatBlobEntries = files.map((f, i) => ({
-        id: attachmentMetas[i].id,
-        blob: f,
-      }));
+      const chatBlobEntries = await Promise.all(
+        files.map(async (f, i) => ({
+          id: attachmentMetas[i].id,
+          blob: await snapshotBlob(f, attachmentMetas[i].mimeType),
+        }))
+      );
       await saveAttachmentBlobs(sessionId, chatBlobEntries);
       setAttachmentBlobs((prev) => {
         const next = { ...prev };
@@ -906,6 +914,67 @@ export function SonoCarApp({
     } finally {
       setChatBusy(false);
       setChatStatusText(null);
+    }
+  };
+
+  const handleRelinkClipBlob = async (
+    sessionId: string,
+    clipId: string,
+    file: File
+  ) => {
+    const session = sessions.find((s) => s.id === sessionId);
+    if (!session) return;
+    const mime = inferMediaMimeType(file.name, file.type);
+    const storedBlob = await snapshotBlob(file, mime);
+
+    if (clipId === session.id) {
+      setSessions(await saveSession(session, storedBlob));
+      setActiveBlob(storedBlob);
+      return;
+    }
+
+    await saveAttachmentBlobs(sessionId, [{ id: clipId, blob: storedBlob }]);
+    setAttachmentBlobs((prev) => ({ ...prev, [clipId]: storedBlob }));
+
+    const { telemetry: clipTelemetry, summary: acousticSummary } =
+      await analyzeAttachmentBlob(storedBlob);
+    if (!clipTelemetry) return;
+
+    let changed = false;
+    const nextExtras = (session.extraAttachments ?? []).map((att) => {
+      if (att.id === clipId && !att.telemetry) {
+        changed = true;
+        return {
+          ...att,
+          telemetry: clipTelemetry,
+          acousticSummary: att.acousticSummary || acousticSummary || undefined,
+        };
+      }
+      return att;
+    });
+    const nextMsgs = session.chatMessages.map((msg) => ({
+      ...msg,
+      attachments: msg.attachments?.map((att) => {
+        if (att.id === clipId && !att.telemetry) {
+          changed = true;
+          return {
+            ...att,
+            telemetry: clipTelemetry,
+            acousticSummary: att.acousticSummary || acousticSummary || undefined,
+          };
+        }
+        return att;
+      }),
+    }));
+
+    if (changed) {
+      setSessions(
+        await saveSession({
+          ...session,
+          extraAttachments: nextExtras,
+          chatMessages: nextMsgs,
+        })
+      );
     }
   };
 
@@ -1050,6 +1119,9 @@ export function SonoCarApp({
             handleToggleStep(activeSession.id, stepNum)
           }
           onSendChat={(q, files) => handleSendChat(activeSession.id, q, files)}
+          onRelinkClipBlob={(clipId, file) =>
+            handleRelinkClipBlob(activeSession.id, clipId, file)
+          }
         />
       )}
 

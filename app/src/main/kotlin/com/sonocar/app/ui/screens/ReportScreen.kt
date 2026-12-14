@@ -100,6 +100,7 @@ import com.sonocar.app.model.TimelineMoment
 import com.sonocar.app.model.TroubleshootingStep
 import com.sonocar.app.model.formatSupplementalSummary
 import com.sonocar.app.model.isAudioAttachment
+import com.sonocar.app.model.resolveMomentClipIndex
 import com.sonocar.app.ui.components.CyanGradientButton
 import com.sonocar.app.ui.components.FormattedChatText
 import com.sonocar.app.ui.components.GlassCard
@@ -395,7 +396,7 @@ fun ReportScreen(
                 item {
                     TimelineMomentsStrip(
                         moments = timeline,
-                        totalClipCount = mediaClips.size,
+                        clipIsAudioFlags = mediaClips.map { it.isAudio },
                         onSeek = triggerSeek
                     )
                 }
@@ -879,9 +880,10 @@ private fun MediaClipsCarousel(
 @Composable
 private fun TimelineMomentsStrip(
     moments: List<TimelineMoment>,
-    totalClipCount: Int,
+    clipIsAudioFlags: List<Boolean>,
     onSeek: (Int, Double) -> Unit
 ) {
+    val totalClipCount = clipIsAudioFlags.size
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionEyebrow("KEY MOMENTS · TAP TO JUMP")
         Row(
@@ -891,7 +893,7 @@ private fun TimelineMomentsStrip(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             moments.forEach { moment ->
-                val targetClip = (moment.clipIndex ?: 0).coerceIn(0, (totalClipCount - 1).coerceAtLeast(0))
+                val targetClip = resolveMomentClipIndex(moment.clipIndex, moment.modality, clipIsAudioFlags)
                 val prefix = if (totalClipCount > 1) "C${targetClip + 1} · " else ""
                 Row(
                     modifier = Modifier

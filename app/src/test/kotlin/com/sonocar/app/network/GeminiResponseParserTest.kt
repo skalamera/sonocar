@@ -4,6 +4,7 @@ import com.sonocar.app.model.MediaAttachment
 import com.sonocar.app.model.TimelineMoment
 import com.sonocar.app.model.UrgencyLevel
 import com.sonocar.app.model.formatSupplementalSummary
+import com.sonocar.app.model.resolveMomentClipIndex
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -96,5 +97,14 @@ class GeminiResponseParserTest {
         val momentJson = """{"timestamp_sec":2.5,"clip_index":1,"label":"Pulley wobble","modality":"audio_and_video","detail":"Visible in clip 2"}"""
         val moment = parser.decodeFromString<TimelineMoment>(momentJson)
         assertEquals(1, moment.clipIndex)
+    }
+
+    @Test
+    fun resolveMomentClipIndex_prefersVideoClipWhenClipIndexMissing() {
+        val flags = listOf(true, false)
+        assertEquals(1, resolveMomentClipIndex(1, "audio", flags))
+        assertEquals(1, resolveMomentClipIndex(null, "video", flags))
+        assertEquals(1, resolveMomentClipIndex(null, "audio_and_video", flags))
+        assertEquals(0, resolveMomentClipIndex(null, "audio", flags))
     }
 }

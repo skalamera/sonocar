@@ -31,6 +31,7 @@ import {
   formatSupplementalSummary,
   formatVehicleDisplayName,
   isAudioMimeType,
+  resolveMomentClipIndex,
   type AcousticTelemetry,
   type DiagnosticReport,
   type DiagnosticSession,
@@ -89,6 +90,7 @@ export function ReportView({
   onRequestLiveCapture,
   onToggleStep,
   onSendChat,
+  onRelinkClipBlob,
 }: {
   session: DiagnosticSession;
   videoBlob: Blob | null;
@@ -107,6 +109,7 @@ export function ReportView({
   ) => void;
   onToggleStep: (stepNumber: number) => void;
   onSendChat: (question: string, files: File[]) => void;
+  onRelinkClipBlob?: (clipId: string, file: File) => void;
 }) {
   const carouselRef = useRef<HTMLDivElement | null>(null);
   const mediaRefs = useRef<Record<number, HTMLMediaElement | null>>({});
@@ -468,6 +471,7 @@ export function ReportView({
                   setCurrentPosMs(ms);
                 }
               }}
+              onRelinkClipBlob={onRelinkClipBlob}
             />
 
             {/* AI Timeline Chips */}
@@ -481,10 +485,7 @@ export function ReportView({
                 </div>
                 <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
                   {session.report.timeline_moments.map((m, idx) => {
-                    const targetClip =
-                      typeof m.clip_index === "number"
-                        ? Math.max(0, Math.min(m.clip_index, mediaClips.length - 1))
-                        : 0;
+                    const targetClip = resolveMomentClipIndex(m, mediaClips);
                     const clipPrefix =
                       mediaClips.length > 1
                         ? `C${targetClip + 1} · `
@@ -887,6 +888,7 @@ function MediaClipsCarousel({
   onSelectClip,
   onScrollSettled,
   onTimeUpdateMs,
+  onRelinkClipBlob,
 }: {
   mediaClips: ReportMediaClip[];
   clipUrls: Record<string, string>;
@@ -896,11 +898,29 @@ function MediaClipsCarousel({
   onSelectClip: (idx: number) => void;
   onScrollSettled: (idx: number) => void;
   onTimeUpdateMs: (idx: number, ms: number) => void;
+  onRelinkClipBlob?: (clipId: string, file: File) => void;
 }) {
   const scrollTimerRef = useRef<number | null>(null);
+  const relinkInputRef = useRef<HTMLInputElement | null>(null);
+  const relinkTargetIdRef = useRef<string | null>(null);
 
   return (
     <div className="space-y-2">
+      <input
+        ref={relinkInputRef}
+        type="file"
+        accept="video/*,audio/*,.m4a,.mp3,.wav,.ogg,.flac,.aac"
+        className="hidden"
+        onChange={(e) => {
+          const picked = e.target.files?.[0];
+          const targetId = relinkTargetIdRef.current;
+          e.target.value = "";
+          relinkTargetIdRef.current = null;
+          if (picked && targetId && onRelinkClipBlob) {
+            onRelinkClipBlob(targetId, picked);
+          }
+        }}
+      />
       {mediaClips.length > 1 && (
         <div className="flex items-center justify-between gap-2">
           <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5">
@@ -1008,9 +1028,23 @@ function MediaClipsCarousel({
                       className="w-full"
                     />
                   ) : (
-                    <p className="text-xs text-[#94A3B8]">
-                      Audio clip unavailable in browser storage
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1E2B3E] bg-[#0E141F]/80 px-3 py-2.5">
+                      <p className="text-xs text-[#94A3B8]">
+                        Audio clip unavailable in browser storage
+                      </p>
+                      {onRelinkClipBlob && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            relinkTargetIdRef.current = clip.id;
+                            relinkInputRef.current?.click();
+                          }}
+                          className="rounded-lg border border-[#00E5FF]/50 bg-[#00E5FF]/12 px-2.5 py-1 text-[11px] font-semibold text-[#00E5FF] hover:bg-[#00E5FF]/20"
+                        >
+                          Re-attach file to play
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               ) : (
@@ -1046,8 +1080,22 @@ function MediaClipsCarousel({
                       className="aspect-video w-full bg-black object-contain"
                     />
                   ) : (
-                    <div className="flex aspect-video w-full items-center justify-center text-sm text-[#94A3B8]">
-                      Video clip unavailable in browser storage
+                    <div className="flex aspect-video w-full flex-col items-center justify-center gap-2.5 px-4 text-center">
+                      <p className="text-sm text-[#94A3B8]">
+                        Video clip unavailable in browser storage
+                      </p>
+                      {onRelinkClipBlob && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            relinkTargetIdRef.current = clip.id;
+                            relinkInputRef.current?.click();
+                          }}
+                          className="rounded-xl border border-[#00E5FF]/50 bg-[#00E5FF]/12 px-3 py-1.5 text-xs font-semibold text-[#00E5FF] hover:bg-[#00E5FF]/20"
+                        >
+                          Re-attach file to play
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

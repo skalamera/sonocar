@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   EMPTY_VEHICLE,
   formatSupplementalSummary,
+  resolveMomentClipIndex,
   type CaptureContext,
   type MediaAttachment,
 } from "../models";
@@ -149,5 +150,20 @@ describe("parseDiagnosticReport clip_index support", () => {
 
     expect(report.timeline_moments[0].clip_index).toBe(1);
     expect(report.timeline_moments[1].clip_index).toBeUndefined();
+  });
+});
+
+describe("resolveMomentClipIndex", () => {
+  const clips = [{ isAudio: true }, { isAudio: false }];
+
+  it("honors explicit clip_index and clamps to clip bounds", () => {
+    expect(resolveMomentClipIndex({ clip_index: 1, modality: "audio" }, clips)).toBe(1);
+    expect(resolveMomentClipIndex({ clip_index: 99, modality: "audio" }, clips)).toBe(1);
+  });
+
+  it("falls back to first video clip when clip_index is missing for video moments on audio-primary sessions", () => {
+    expect(resolveMomentClipIndex({ modality: "video" }, clips)).toBe(1);
+    expect(resolveMomentClipIndex({ modality: "audio_and_video" }, clips)).toBe(1);
+    expect(resolveMomentClipIndex({ modality: "audio" }, clips)).toBe(0);
   });
 });

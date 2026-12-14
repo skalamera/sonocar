@@ -363,3 +363,21 @@ export function formatTelemetrySummaryLine(t: AcousticTelemetry): string {
     `Bands L:${Math.round(t.lowBandRatio * 100)}% M:${Math.round(t.midBandRatio * 100)}% H:${Math.round(t.highBandRatio * 100)}%`,
   ].join(" · ");
 }
+
+export function resolveMomentClipIndex(
+  moment: Pick<TimelineMoment, "clip_index" | "modality">,
+  clips: Array<{ isAudio: boolean }>
+): number {
+  if (clips.length <= 1) return 0;
+  if (typeof moment.clip_index === "number" && Number.isFinite(moment.clip_index)) {
+    return Math.max(0, Math.min(Math.round(moment.clip_index), clips.length - 1));
+  }
+  if (
+    (moment.modality === "video" || moment.modality === "audio_and_video") &&
+    clips[0]?.isAudio
+  ) {
+    const firstVideoIdx = clips.findIndex((c) => !c.isAudio);
+    if (firstVideoIdx >= 0) return firstVideoIdx;
+  }
+  return 0;
+}
