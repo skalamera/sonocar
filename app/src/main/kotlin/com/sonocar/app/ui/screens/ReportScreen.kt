@@ -233,9 +233,11 @@ fun ReportScreen(
             )
         }
     ) { innerPadding ->
+        val audioOnly = session.isAudioSession()
         if (activeRun != null) {
             AnalysisPipelineView(
                 state = activeRun,
+                audioOnly = audioOnly,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -243,7 +245,6 @@ fun ReportScreen(
             return@Scaffold
         }
 
-        val audioOnly = session.isAudioSession()
         val tabs = if (session.report != null) {
             listOf("Diagnosis", if (audioOnly) "Audio Analysis" else "Audio & Video", "Troubleshoot", "Ask AI")
         } else {
@@ -429,14 +430,24 @@ private fun SegmentedPillTabs(
 @Composable
 private fun AnalysisPipelineView(
     state: AnalysisProgressState.Running,
+    audioOnly: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val stages = listOf(
-        1 to "Extracting audio track & FFT spectrum",
-        2 to "Uploading video & audio to Gemini",
-        3 to "Processing video frames & audio",
-        4 to "Pinpointing car noise & repair steps"
-    )
+    val stages = if (audioOnly) {
+        listOf(
+            1 to "Decoding audio & computing FFT spectrum",
+            2 to "Uploading audio to Gemini",
+            3 to "Processing audio track",
+            4 to "Pinpointing car noise & repair steps"
+        )
+    } else {
+        listOf(
+            1 to "Extracting audio track & FFT spectrum",
+            2 to "Uploading video & audio to Gemini",
+            3 to "Processing video frames & audio",
+            4 to "Pinpointing car noise & repair steps"
+        )
+    }
     Box(
         modifier = modifier.padding(24.dp),
         contentAlignment = Alignment.Center
@@ -456,7 +467,7 @@ private fun AnalysisPipelineView(
                     Spacer(Modifier.width(14.dp))
                     Column {
                         Text(
-                            text = "Analyzing Vehicle Clip",
+                            text = if (audioOnly) "Analyzing Audio Recording" else "Analyzing Vehicle Clip",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary

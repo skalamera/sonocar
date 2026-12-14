@@ -85,6 +85,8 @@ class GeminiDiagnosticClient {
         require(videoFile.exists() && videoFile.length() > 0L) { "Recorded media file is missing or empty." }
 
         val mimeType = mimeTypeOverride ?: detectMediaMimeType(videoFile)
+        val isAudio = mimeType.startsWith("audio/", ignoreCase = true)
+        val mediaNoun = if (isAudio) "audio" else "video"
         val numBytes = videoFile.length()
 
         onStage("Starting resumable upload...")
@@ -114,7 +116,7 @@ class GeminiDiagnosticClient {
                 ?: throw IllegalStateException("Upload URL header missing from Gemini Files API response.")
         }
 
-        onStage("Uploading video & audio (${formatMb(numBytes)})...")
+        onStage(if (isAudio) "Uploading audio (${formatMb(numBytes)})..." else "Uploading video & audio (${formatMb(numBytes)})...")
         val uploadReq = Request.Builder()
             .url(uploadUrl)
             .addHeader("X-Goog-Upload-Offset", "0")
@@ -125,7 +127,7 @@ class GeminiDiagnosticClient {
         val fileMeta = client.newCall(uploadReq).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw IllegalStateException("Video upload failed (HTTP ${resp.code}): ${extractErrorMessage(body)}")
+                throw IllegalStateException("${mediaNoun.replaceFirstChar { it.uppercase() }} upload failed (HTTP ${resp.code}): ${extractErrorMessage(body)}")
             }
             val root = json.parseToJsonElement(body).jsonObject
             root["file"]?.jsonObject ?: throw IllegalStateException("Missing 'file' object in upload response.")
@@ -137,14 +139,14 @@ class GeminiDiagnosticClient {
             ?: throw IllegalStateException("Missing file.uri in upload response.")
         var state = fileMeta["state"]?.jsonPrimitive?.contentOrNull ?: "PROCESSING"
 
-        onStage("Processing video frames & audio track...")
+        onStage(if (isAudio) "Processing audio track..." else "Processing video frames & audio track...")
         var attempts = 0
         while (state != "ACTIVE") {
             if (state == "FAILED") {
-                throw IllegalStateException("Gemini failed to process this video file.")
+                throw IllegalStateException("Gemini failed to process this $mediaNoun file.")
             }
             if (attempts >= 48) {
-                throw IllegalStateException("Timed out waiting for Gemini to process the video.")
+                throw IllegalStateException("Timed out waiting for Gemini to process the $mediaNoun.")
             }
             delay(2500)
             attempts++

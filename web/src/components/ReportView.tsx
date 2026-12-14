@@ -217,7 +217,7 @@ export function ReportView({
         </header>
 
         {activeRun ? (
-          <AnalysisPipelineCard run={activeRun} />
+          <AnalysisPipelineCard run={activeRun} audioOnly={audioOnly} />
         ) : (
           <div className="space-y-3.5">
             {activeError && (
@@ -614,15 +614,24 @@ export function ReportView({
 
 function AnalysisPipelineCard({
   run,
+  audioOnly,
 }: {
   run: Extract<AnalysisProgress, { kind: "running" }>;
+  audioOnly: boolean;
 }) {
-  const stages = [
-    { idx: 1, label: "Extracting audio track & FFT spectrum" },
-    { idx: 2, label: "Uploading video & audio to Gemini" },
-    { idx: 3, label: "Processing video frames & audio" },
-    { idx: 4, label: "Pinpointing car noise & repair steps" },
-  ];
+  const stages = audioOnly
+    ? [
+        { idx: 1, label: "Decoding audio & computing FFT spectrum" },
+        { idx: 2, label: "Uploading audio to Gemini" },
+        { idx: 3, label: "Processing audio track" },
+        { idx: 4, label: "Pinpointing car noise & repair steps" },
+      ]
+    : [
+        { idx: 1, label: "Extracting audio track & FFT spectrum" },
+        { idx: 2, label: "Uploading video & audio to Gemini" },
+        { idx: 3, label: "Processing video frames & audio" },
+        { idx: 4, label: "Pinpointing car noise & repair steps" },
+      ];
 
   return (
     <div className="glass-card-accent mt-8 rounded-3xl p-6">
@@ -630,7 +639,7 @@ function AnalysisPipelineCard({
         <div className="h-8 w-8 animate-spin rounded-full border-3 border-[#00E5FF]/25 border-t-[#00E5FF]" />
         <div>
           <h2 className="text-lg font-bold text-[#F8FAFC]">
-            Analyzing Vehicle Clip
+            {audioOnly ? "Analyzing Audio Recording" : "Analyzing Vehicle Clip"}
           </h2>
           <p className="text-xs text-[#00E5FF]">{run.message}</p>
         </div>
@@ -883,8 +892,9 @@ function AskMechanicTab({
             Ask a Follow-Up Question
           </div>
           <p className="mt-1 text-xs text-[#94A3B8]">
-            Gemini still has the full context of your video, audio spectrum,
-            and diagnosis.
+            {isAudioMimeType(session.mimeType, session.fileName)
+              ? "Gemini still has the full context of your audio recording, FFT spectrum, and diagnosis."
+              : "Gemini still has the full context of your video, audio spectrum, and diagnosis."}
           </p>
           <div className="mt-3 space-y-2">
             {quickPrompts.map((q) => (
