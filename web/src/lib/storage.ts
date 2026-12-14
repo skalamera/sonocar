@@ -70,13 +70,68 @@ export async function getVideoBlob(sessionId: string): Promise<Blob | null> {
   }
 }
 
+export function attachmentBlobKey(sessionId: string, attachmentId: string): string {
+  return `${sessionId}::${attachmentId}`;
+}
+
+export async function saveAttachmentBlobs(
+  sessionId: string,
+  entries: Array<{ id: string; blob: Blob }>
+): Promise<void> {
+  if (typeof window === "undefined" || entries.length === 0) return;
+  const db = await getDb();
+  const tx = db.transaction(VIDEOS_STORE, "readwrite");
+  const store = tx.objectStore(VIDEOS_STORE);
+  for (const { id, blob } of entries) {
+    await store.put(blob, attachmentBlobKey(sessionId, id));
+  }
+  await tx.done;
+}
+
+export async function getSessionAttachmentBlobs(
+  sessionId: string,
+  attachmentIds: string[]
+): Promise<Record<string, Blob>> {
+  if (typeof window === "undefined" || attachmentIds.length === 0) return {};
+  try {
+    const db = await getDb();
+    const out: Record<string, Blob> = {};
+    for (const id of attachmentIds) {
+      const blob = (await db.get(
+        VIDEOS_STORE,
+        attachmentBlobKey(sessionId, id)
+      )) as Blob | undefined;
+      if (blob) {
+        out[id] = blob;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 export async function deleteSession(
   sessionId: string
 ): Promise<DiagnosticSession[]> {
   const db = await getDb();
   const tx = db.transaction([SESSIONS_STORE, VIDEOS_STORE], "readwrite");
-  await tx.objectStore(SESSIONS_STORE).delete(sessionId);
-  await tx.objectStore(VIDEOS_STORE).delete(sessionId);
+  const sessionsStore = tx.objectStore(SESSIONS_STORE);
+  const videosStore = tx.objectStore(VIDEOS_STORE);
+  const existing = (await sessionsStore.get(sessionId)) as
+    | DiagnosticSession
+    | undefined;
+  const attachmentIds = [
+    ...(existing?.extraAttachments ?? []).map((a) => a.id),
+    ...(existing?.chatMessages ?? []).flatMap((m) =>
+      (m.attachments ?? []).map((a) => a.id)
+    ),
+  ];
+  await sessionsStore.delete(sessionId);
+  await videosStore.delete(sessionId);
+  for (const attId of attachmentIds) {
+    await videosStore.delete(attachmentBlobKey(sessionId, attId));
+  }
   await tx.done;
   return loadSessions();
 }

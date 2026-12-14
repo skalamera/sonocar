@@ -1,7 +1,9 @@
 import {
   DRIVING_CONDITIONS,
   RECORDING_ZONES,
+  formatTelemetrySummaryLine,
   formatVehicleSummaryLine,
+  isAudioMimeType,
   type AcousticTelemetry,
   type CaptureContext,
   type DiagnosticReport,
@@ -426,9 +428,130 @@ export interface UploadedMediaPart {
   acousticSummary?: string;
 }
 
+export interface ReanalyzeExistingAttachmentSummary {
+  fileName: string;
+  mimeType: string;
+  acousticSummary?: string;
+}
+
+export function buildReanalyzePrompt(params: {
+  vehicle: VehicleProfile;
+  context: CaptureContext;
+  telemetry?: AcousticTelemetry | null;
+  primaryFileName?: string;
+  primaryIsAudio?: boolean;
+  existingAttachments?: ReanalyzeExistingAttachmentSummary[];
+  existingNotes?: string[];
+  additionalMedia?: UploadedMediaPart[];
+  additionalContext?: string;
+  priorSummary?: string;
+  includePriorSummary?: boolean;
+  hasAnyVideo: boolean;
+  dossierBlock?: string;
+  recallsBlock?: string;
+  workshopBlock?: string;
+}): string {
+  const zoneLabel =
+    RECORDING_ZONES.find((z) => z.id === params.context.zone)?.label ??
+    params.context.zone;
+  const conditionsText =
+    params.context.conditions.length > 0
+      ? params.context.conditions
+          .map(
+            (id) =>
+              DRIVING_CONDITIONS.find((c) => c.id === id)?.label ?? id
+          )
+          .join(", ")
+      : "Not specified";
+
+  const existingAttachments = params.existingAttachments ?? [];
+  const additionalMedia = params.additionalMedia ?? [];
+  const trimmedContext = (params.additionalContext ?? "").trim();
+  const priorNotes = (params.existingNotes ?? [])
+    .map((n) => n.trim())
+    .filter(Boolean);
+
+  const primaryTelemetrySuffix = params.telemetry
+    ? ` | On-device FFT: ${formatTelemetrySummaryLine(params.telemetry)}`
+    : "";
+  const primaryKind = params.primaryIsAudio ? "Audio" : "Video";
+  const inventoryLines: string[] = [
+    `- Clip 0 (Original): ${params.primaryFileName?.trim() || "Original recording"} (${primaryKind})${primaryTelemetrySuffix}`,
+  ];
+  existingAttachments.forEach((att, idx) => {
+    const kind = isAudioMimeType(att.mimeType, att.fileName) ? "Audio" : "Video";
+    const ac = att.acousticSummary?.trim()
+      ? ` | On-device FFT: ${att.acousticSummary.trim()}`
+      : "";
+    inventoryLines.push(
+      `- Clip ${idx + 1} (Previously Added): ${att.fileName || `clip-${idx + 1}`} (${kind})${ac}`
+    );
+  });
+  const newClipOffset = 1 + existingAttachments.length;
+  additionalMedia.forEach((m, idx) => {
+    const clipIdx = newClipOffset + idx;
+    const kind = isAudioMimeType(m.mimeType, m.fileName) ? "Audio" : "Video";
+    const ac = m.acousticSummary?.trim()
+      ? ` | On-device FFT: ${m.acousticSummary.trim()}`
+      : "";
+    inventoryLines.push(
+      `- Clip ${clipIdx} (NEWLY ATTACHED NOW): ${m.fileName || `clip-${clipIdx}`} (${kind}, ${m.mimeType})${ac}`
+    );
+  });
+
+  const priorNotesBlock =
+    priorNotes.length > 0
+      ? `\n- Earlier Added Notes: ${priorNotes.join(" | ")}`
+      : "";
+  const priorSummaryBlock =
+    params.includePriorSummary && params.priorSummary?.trim()
+      ? `\n\nPRIOR DIAGNOSTIC SUMMARY (update/refine based on ALL evidence below):\n${params.priorSummary.trim()}`
+      : "";
+
+  const visualGuidanceBlock = params.hasAnyVideo
+    ? `CRITICAL — VIDEO FRAMES ARE PRESENT IN THIS SESSION:
+- One or more recordings in this session include VIDEO FRAMES. Completely override and discard any earlier "Audio-only recording" or "N/A" visual placeholders from prior turns.
+- Inspect the video frames of every attached video carefully (visible belts, pulleys, tensioners, hoses, fluid leaks, vibration/wobble, suspension/brake/exhaust components, warning lights, camera angle and movement).
+- Populate \`visual_summary\` with a thorough synthesis of what is visible in the video recording(s).
+- Populate \`visual_observations\` with concrete bullet points observed in the video frames (never output "Audio-only capture" or "N/A").
+- On EVERY item in \`probable_causes\`, populate \`visual_evidence\` with specific visual observations from the attached video supporting, narrowing, or noting what is/isn't visible for that cause (NEVER write "N/A (audio-only recording)").
+- Set \`timeline_moments[].clip_index\` (0-based matching the Session Media Inventory above) and set \`timeline_moments[].modality\` accurately ("audio", "video", or "audio_and_video").`
+    : `- Audio-only session (no video frames provided yet): keep audio-only placeholders in \`visual_summary\`, \`visual_observations\`, and \`probable_causes[].visual_evidence\`, and set \`timeline_moments[].clip_index\` (0-based matching the Session Media Inventory above).`;
+
+  return `Re-evaluate and completely refresh the vehicle noise diagnosis by synthesizing EVERY recording and owner finding across the entire session.
+
+VEHICLE CONTEXT:
+- Vehicle: ${formatVehicleSummaryLine(params.vehicle)}${
+    params.vehicle.notes?.trim()
+      ? `\n- Vehicle History / Mod Notes: ${params.vehicle.notes.trim()}`
+      : ""
+  }
+- Primary Placement: ${zoneLabel} | Conditions: ${conditionsText}
+- Original Owner Notes: ${params.context.notes.trim() || "None provided"}${priorNotesBlock}${priorSummaryBlock}
+
+SESSION MEDIA INVENTORY (0-indexed; set timeline_moments[].clip_index to match):
+${inventoryLines.join("\n")}
+
+NEW OWNER CONTEXT / TEST FINDINGS SUBMITTED NOW:
+${trimmedContext || "None provided"}${params.dossierBlock || ""}${params.recallsBlock || ""}${params.workshopBlock || ""}
+
+${visualGuidanceBlock}
+
+INSTRUCTIONS:
+1. Analyze EVERY newly attached audio/video recording above and correlate it with Clip 0 and earlier findings — synthesize all clips together rather than only repeating the initial clip.
+2. Rewrite EVERY field of the diagnostic report (\`headline\`, \`urgency_level\`, \`driveability_verdict\`, \`pinpointed_source_area\`, \`audio_summary\`, \`audio_characteristics\`, \`visual_summary\`, \`visual_observations\`, \`timeline_moments\`, \`probable_causes\`, \`troubleshooting_steps\`, \`follow_up_recording_tips\`) so every tab reflects the complete updated evidence.
+3. Re-rank \`probable_causes\` likelihood percentages honestly and cite multi-clip evidence in \`audio_evidence\` (referencing Clip numbers/names when comparing recordings) and \`visual_evidence\`.
+4. Refresh \`troubleshooting_steps\` to reflect what new clips or owner test results already confirmed or ruled out, and refresh \`follow_up_recording_tips\` so you do not re-request angles already provided.
+5. Strictly respect any aftermarket conversions, deletes, or modifications noted on the vehicle (e.g., if ABC hydraulics were converted to Strutmasters coil springs, NEVER suggest deleted ABC struts/accumulators/valve blocks), and cite matching factory workshop manual codes or TSBs.`;
+}
+
 export async function reanalyzeDiagnosis(params: {
   previousInteractionId?: string | null;
   primaryMedia?: UploadedMediaPart | null;
+  primaryFileName?: string;
+  primaryIsAudio?: boolean;
+  existingAttachments?: ReanalyzeExistingAttachmentSummary[];
+  existingNotes?: string[];
   additionalMedia?: UploadedMediaPart[];
   additionalContext?: string;
   priorSummary?: string;
@@ -449,15 +572,16 @@ export async function reanalyzeDiagnosis(params: {
   const zoneLabel =
     RECORDING_ZONES.find((z) => z.id === params.context.zone)?.label ??
     params.context.zone;
-  const conditionsText =
-    params.context.conditions.length > 0
-      ? params.context.conditions
-          .map(
-            (id) =>
-              DRIVING_CONDITIONS.find((c) => c.id === id)?.label ?? id
-          )
-          .join(", ")
-      : "Not specified";
+  const existingAttachments = params.existingAttachments ?? [];
+  const existingNotes = params.existingNotes ?? [];
+
+  const hasNewVideo = additionalMedia.some(
+    (m) => !isAudioMimeType(m.mimeType, m.fileName)
+  );
+  const hasAnyVideo =
+    hasNewVideo ||
+    params.primaryIsAudio === false ||
+    existingAttachments.some((a) => !isAudioMimeType(a.mimeType, a.fileName));
 
   const dossier = matchVehicleDossier(params.vehicle);
   const coilConverted = hasAbcCoilConversion(params.vehicle);
@@ -465,6 +589,7 @@ export async function reanalyzeDiagnosis(params: {
   const workshopQuery = [
     zoneLabel,
     trimmedContext,
+    existingNotes.join(" "),
     additionalMedia.map((m) => m.acousticSummary || "").join(" "),
     coilConverted ? "strutmasters abc delete control arm steering pump" : "",
   ]
@@ -490,12 +615,6 @@ export async function reanalyzeDiagnosis(params: {
   const workshopSnippets =
     workshopSettled.status === "fulfilled" ? workshopSettled.value.snippets : [];
 
-  const clipLines = additionalMedia.map((m, idx) => {
-    const kind = m.mimeType.toLowerCase().startsWith("audio/") ? "Audio" : "Video";
-    const ac = m.acousticSummary ? ` | On-device FFT: ${m.acousticSummary}` : "";
-    return `- Supplemental Clip ${idx + 1}: ${m.fileName || `clip-${idx + 1}`} (${kind}, ${m.mimeType})${ac}`;
-  });
-
   const modelKnowledgeBlock = dossier
     ? `\n\n${formatDossierForPrompt(dossier)}`
     : "";
@@ -515,10 +634,6 @@ export async function reanalyzeDiagnosis(params: {
           .join("\n")}`
       : "";
 
-  const telemetryLine = params.telemetry
-    ? `\nPRIMARY RECORDING TELEMETRY: Peak ${Math.round(params.telemetry.dominantFrequencyHz)} Hz, Centroid ${Math.round(params.telemetry.spectralCentroidHz)} Hz, ${params.telemetry.acousticCharacter}`
-    : "";
-
   const buildInputParts = (includePrimaryAndPrior: boolean) => {
     const parts: Array<Record<string, unknown>> = [];
     if (includePrimaryAndPrior && params.primaryMedia) {
@@ -537,29 +652,23 @@ export async function reanalyzeDiagnosis(params: {
         mime_type: m.mimeType,
       });
     }
-    const priorBlock =
-      includePrimaryAndPrior && params.priorSummary?.trim()
-        ? `\n\nPRIOR DIAGNOSTIC SUMMARY (update/refine based on the new evidence below):\n${params.priorSummary.trim()}`
-        : "";
-    const prompt = `Re-evaluate and refine the vehicle noise diagnosis by integrating ALL newly submitted recordings and owner findings with the earlier session evidence.
-
-VEHICLE CONTEXT:
-- Vehicle: ${formatVehicleSummaryLine(params.vehicle)}${
-      params.vehicle.notes?.trim()
-        ? `\n- Vehicle History / Mod Notes: ${params.vehicle.notes.trim()}`
-        : ""
-    }
-- Primary Placement: ${zoneLabel} | Conditions: ${conditionsText}${telemetryLine}${priorBlock}
-
-NEWLY ADDED EVIDENCE TO INCORPORATE:
-${clipLines.length > 0 ? clipLines.join("\n") : "- No new media clips attached; new owner observations provided below."}
-- Additional Owner Context / Test Findings: ${trimmedContext || "None provided"}${modelKnowledgeBlock}${recallsBlock}${workshopBlock}
-
-INSTRUCTIONS:
-1. Analyze every newly attached audio/video recording and correlate it with the earlier evidence and newly reported symptoms or test results.
-2. Adjust \`pinpointed_source_area\`, \`urgency_level\`, and \`probable_causes\` likelihood percentages honestly based on whether the new evidence confirms, narrows down, or rules out earlier candidates.
-3. Update \`audio_summary\`, \`visual_summary\`, \`timeline_moments\`, and \`troubleshooting_steps\` so the refreshed report reflects the full picture (cite any matching factory manual WIS codes or TSBs).
-4. Strictly respect any aftermarket conversions, deletes, or modifications noted on the vehicle (e.g., if ABC hydraulics were converted to Strutmasters coil springs, NEVER suggest deleted ABC struts/accumulators/valve blocks).`;
+    const prompt = buildReanalyzePrompt({
+      vehicle: params.vehicle,
+      context: params.context,
+      telemetry: params.telemetry,
+      primaryFileName: params.primaryFileName,
+      primaryIsAudio: params.primaryIsAudio,
+      existingAttachments,
+      existingNotes,
+      additionalMedia,
+      additionalContext: trimmedContext,
+      priorSummary: params.priorSummary,
+      includePriorSummary: includePrimaryAndPrior,
+      hasAnyVideo,
+      dossierBlock: modelKnowledgeBlock,
+      recallsBlock,
+      workshopBlock,
+    });
 
     parts.push({ type: "text", text: prompt });
     return parts;
@@ -759,6 +868,10 @@ function buildDiagnosticReportSchema() {
           type: "object",
           properties: {
             timestamp_sec: { type: "number" },
+            clip_index: {
+              type: "integer",
+              description: "0-based clip index (0 = original recording, 1 = first added clip, etc.)",
+            },
             label: { type: "string" },
             modality: {
               type: "string",

@@ -176,6 +176,7 @@ export const URGENCY_LABELS: Record<UrgencyLevel, string> = {
 
 export interface TimelineMoment {
   timestamp_sec: number;
+  clip_index?: number;
   label: string;
   modality: "audio" | "video" | "audio_and_video";
   detail: string;
@@ -224,6 +225,7 @@ export interface MediaAttachment {
   fileSizeBytes: number;
   addedAtMs: number;
   acousticSummary?: string;
+  telemetry?: AcousticTelemetry;
 }
 
 export interface ChatMessage {
@@ -318,4 +320,46 @@ export function isAudioMimeType(
   fileName?: string | null
 ): boolean {
   return inferMediaMimeType(fileName ?? "", mime).startsWith("audio/");
+}
+
+export function formatSupplementalSummary(
+  attachments?: MediaAttachment[],
+  notes?: string[]
+): string {
+  const clips = attachments ?? [];
+  const noteCount = notes?.filter((n) => n.trim().length > 0).length ?? 0;
+  if (clips.length === 0 && noteCount === 0) return "";
+
+  const parts: string[] = [];
+  if (clips.length === 1) {
+    const isAudio = isAudioMimeType(clips[0].mimeType, clips[0].fileName);
+    parts.push(isAudio ? "1 audio clip" : "1 video");
+  } else if (clips.length > 1) {
+    const allAudio = clips.every((c) => isAudioMimeType(c.mimeType, c.fileName));
+    const allVideo = clips.every((c) => !isAudioMimeType(c.mimeType, c.fileName));
+    parts.push(
+      allAudio
+        ? `${clips.length} audio clips`
+        : allVideo
+          ? `${clips.length} videos`
+          : `${clips.length} clips`
+    );
+  }
+  if (noteCount > 0) {
+    parts.push(noteCount === 1 ? "1 note" : `${noteCount} notes`);
+  }
+  return `${parts.join(" · ")} added`;
+}
+
+export function formatTelemetrySummaryLine(t: AcousticTelemetry): string {
+  const cadence =
+    t.isRhythmic && t.estimatedPulseHz !== null
+      ? `Rhythmic ${t.estimatedPulseHz} Hz`
+      : "Continuous";
+  return [
+    `Peak ${Math.round(t.dominantFrequencyHz)} Hz`,
+    cadence,
+    t.acousticCharacter,
+    `Bands L:${Math.round(t.lowBandRatio * 100)}% M:${Math.round(t.midBandRatio * 100)}% H:${Math.round(t.highBandRatio * 100)}%`,
+  ].join(" · ");
 }

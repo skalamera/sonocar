@@ -142,6 +142,7 @@ enum class UrgencyLevel(val label: String) {
 @Serializable
 data class TimelineMoment(
     @SerialName("timestamp_sec") val timestampSec: Double = 0.0,
+    @SerialName("clip_index") val clipIndex: Int? = null,
     val label: String = "",
     val modality: String = "audio_and_video",
     val detail: String = ""
@@ -194,7 +195,8 @@ data class MediaAttachment(
     val mimeType: String,
     val fileSizeBytes: Long,
     val addedAtMs: Long,
-    val acousticSummary: String = ""
+    val acousticSummary: String = "",
+    val telemetry: AcousticTelemetry? = null
 )
 
 @Serializable
@@ -233,4 +235,33 @@ private val AUDIO_EXTENSIONS = setOf("m4a", "mp3", "wav", "wave", "ogg", "oga", 
 fun isAudioFilePath(path: String): Boolean {
     val ext = path.substringAfterLast('.', "").lowercase()
     return ext in AUDIO_EXTENSIONS
+}
+
+fun MediaAttachment.isAudioAttachment(): Boolean =
+    mimeType.startsWith("audio/", ignoreCase = true) || isAudioFilePath(fileName)
+
+fun formatSupplementalSummary(
+    attachments: List<MediaAttachment>,
+    notes: List<String>
+): String {
+    val nonEmptyNotes = notes.count { it.isNotBlank() }
+    if (attachments.isEmpty() && nonEmptyNotes == 0) return ""
+    val parts = mutableListOf<String>()
+    when (attachments.size) {
+        0 -> Unit
+        1 -> parts += if (attachments.first().isAudioAttachment()) "1 audio clip" else "1 video"
+        else -> {
+            val allAudio = attachments.all { it.isAudioAttachment() }
+            val allVideo = attachments.none { it.isAudioAttachment() }
+            parts += when {
+                allAudio -> "${attachments.size} audio clips"
+                allVideo -> "${attachments.size} videos"
+                else -> "${attachments.size} clips"
+            }
+        }
+    }
+    if (nonEmptyNotes > 0) {
+        parts += if (nonEmptyNotes == 1) "1 note" else "$nonEmptyNotes notes"
+    }
+    return "${parts.joinToString(" · ")} added"
 }

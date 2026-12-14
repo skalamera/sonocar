@@ -26,6 +26,14 @@ export async function POST(req: Request) {
     const body = (await req.json()) as {
       previousInteractionId?: string | null;
       primaryMedia?: UploadedMediaPart | null;
+      primaryFileName?: string;
+      primaryIsAudio?: boolean;
+      existingAttachments?: Array<{
+        fileName: string;
+        mimeType: string;
+        acousticSummary?: string;
+      }>;
+      existingNotes?: string[];
       additionalMedia?: UploadedMediaPart[];
       additionalContext?: string;
       priorSummary?: string;
@@ -65,6 +73,14 @@ export async function POST(req: Request) {
     const result = await reanalyzeDiagnosis({
       previousInteractionId: body.previousInteractionId?.trim() || null,
       primaryMedia: body.primaryMedia ?? null,
+      primaryFileName: body.primaryFileName,
+      primaryIsAudio: body.primaryIsAudio,
+      existingAttachments: Array.isArray(body.existingAttachments)
+        ? body.existingAttachments
+        : [],
+      existingNotes: Array.isArray(body.existingNotes)
+        ? body.existingNotes
+        : [],
       additionalMedia,
       additionalContext,
       priorSummary: body.priorSummary,

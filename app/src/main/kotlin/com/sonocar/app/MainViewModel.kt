@@ -10,6 +10,7 @@ import com.sonocar.app.audio.FftMath
 import com.sonocar.app.audio.WindSeverity
 import com.sonocar.app.data.SessionRepository
 import com.sonocar.app.data.SettingsRepository
+import com.sonocar.app.model.AcousticTelemetry
 import com.sonocar.app.model.CaptureContext
 import com.sonocar.app.model.ChatMessage
 import com.sonocar.app.model.DiagnosticSession
@@ -386,13 +387,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _sessions.value = sessionRepo.upsertSession(session.copy(checkedSteps = updatedSet))
     }
 
-    private fun summarizeFileAcoustics(file: File): String {
+    private fun analyzeFileTelemetry(file: File): Pair<AcousticTelemetry?, String> {
         val pcm = AudioAnalyzer.extractMonoPcm(file)
-        if (pcm.samples.isEmpty()) return ""
+        if (pcm.samples.isEmpty()) return null to ""
         val t = FftMath.analyzePcm(pcm.samples, pcm.sampleRateHz)
         val cadence = if (t.isRhythmic && t.estimatedPulseHz != null) "Rhythmic ${t.estimatedPulseHz} Hz" else "Continuous"
         val bands = "Bands L:${(t.lowBandRatio * 100).toInt()}% M:${(t.midBandRatio * 100).toInt()}% H:${(t.highBandRatio * 100).toInt()}%"
-        return "Peak ${t.dominantFrequencyHz.toInt()} Hz · $cadence · ${t.acousticCharacter} · $bands"
+        val summary = "Peak ${t.dominantFrequencyHz.toInt()} Hz · $cadence · ${t.acousticCharacter} · $bands"
+        return t to summary
     }
 
     fun reanalyzeSession(
@@ -443,7 +445,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     imported.forEachIndexed { idx, (attId, triple) ->
                         val (file, displayName, isAudio) = triple
-                        val acousticSummary = summarizeFileAcoustics(file)
+                        val (clipTelemetry, acousticSummary) = analyzeFileTelemetry(file)
                         val uploaded = geminiClient.uploadVideoAndAwaitActive(
                             videoFile = file,
                             apiKey = apiKey,
@@ -470,7 +472,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             mimeType = resolvedMime,
                             fileSizeBytes = file.length(),
                             addedAtMs = System.currentTimeMillis(),
-                            acousticSummary = acousticSummary
+                            acousticSummary = acousticSummary,
+                            telemetry = clipTelemetry
                         )
                     }
                 }
@@ -502,6 +505,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val workshopQuery = listOf(
                     existing.context.zone.label,
                     trimmedContext,
+                    existing.additionalNotes.joinToString(" "),
                     uploadedAttachments.joinToString(" ") { it.acousticSummary },
                     if (coilConverted) "strutmasters abc delete control arm steering pump" else ""
                 ).filter { it.isNotBlank() }.joinToString(" ")
@@ -547,6 +551,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     telemetry = existing.telemetry,
                     apiKey = apiKey,
                     model = model,
+                    primaryFileName = File(existing.videoFilePath).name,
+                    primaryIsAudio = existing.isAudioSession(),
+                    existingAttachments = existing.extraAttachments,
+                    existingNotes = existing.additionalNotes,
                     dossier = dossier,
                     recalls = recalls,
                     workshopSnippets = workshopSnippets
@@ -561,7 +569,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     interactionId = res.interactionId,
                     modelUsed = model,
                     extraAttachments = latest.extraAttachments + attachmentMetas,
-                    additionalNotes = updatedNotes
+                    additionalNotes = updatedNotes,
+                    checkedSteps = emptySet()
                 )
                 _sessions.value = sessionRepo.upsertSession(updated)
                 _analysisState.value = AnalysisProgressState.Idle
@@ -625,10 +634,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _sessions.value = sessionRepo.upsertSession(withUser)
 
                 val uploadedAttachments = mutableListOf<UploadedMediaAttachment>()
+                val enrichedMetas = mutableListOf<MediaAttachment>()
                 for ((idx, pair) in localAttachments.withIndex()) {
                     val (file, meta) = pair
                     _chatStatus.value = "Extracting audio FFT for ${meta.fileName}..."
-                    val acousticSummary = summarizeFileAcoustics(file)
+                    val (clipTelemetry, acousticSummary) = analyzeFileTelemetry(file)
+                    enrichedMetas += meta.copy(
+                        acousticSummary = acousticSummary,
+                        telemetry = clipTelemetry
+                    )
                     val uploaded = geminiClient.uploadVideoAndAwaitActive(
                         videoFile = file,
                         apiKey = apiKey,
@@ -671,10 +685,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     timestampMs = System.currentTimeMillis()
                 )
                 val latest = getSession(sessionId) ?: withUser
+                val patchedMessages = if (enrichedMetas.isNotEmpty()) {
+                    latest.chatMessages.map { m ->
+                        if (m.id == userMsg.id) m.copy(attachments = enrichedMetas) else m
+                    }
+                } else {
+                    latest.chatMessages
+                }
                 _sessions.value = sessionRepo.upsertSession(
                     latest.copy(
                         interactionId = res.interactionId,
-                        chatMessages = latest.chatMessages + modelMsg
+                        chatMessages = patchedMessages + modelMsg
                     )
                 )
             } catch (e: Exception) {

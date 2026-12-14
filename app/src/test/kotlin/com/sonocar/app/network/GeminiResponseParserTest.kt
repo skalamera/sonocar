@@ -1,7 +1,12 @@
 package com.sonocar.app.network
 
+import com.sonocar.app.model.MediaAttachment
+import com.sonocar.app.model.TimelineMoment
 import com.sonocar.app.model.UrgencyLevel
+import com.sonocar.app.model.formatSupplementalSummary
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -56,5 +61,40 @@ class GeminiResponseParserTest {
         val ex = runCatching { GeminiResponseParser.parseInteractionResponse(payload) }.exceptionOrNull()
         assertTrue(ex is IllegalStateException)
         assertTrue(ex!!.message!!.contains("failed"))
+    }
+
+    @Test
+    fun formatSupplementalSummary_distinguishesVideoAudioAndNotes() {
+        val videoAtt = MediaAttachment(
+            id = "a1",
+            fileName = "car_noise.mp4",
+            mimeType = "video/mp4",
+            fileSizeBytes = 1024L,
+            addedAtMs = 1L
+        )
+        val audioAtt = MediaAttachment(
+            id = "a2",
+            fileName = "idle.m4a",
+            mimeType = "audio/mp4",
+            fileSizeBytes = 512L,
+            addedAtMs = 2L
+        )
+
+        assertEquals("", formatSupplementalSummary(emptyList(), emptyList()))
+        assertEquals("1 video added", formatSupplementalSummary(listOf(videoAtt), emptyList()))
+        assertEquals("1 audio clip · 1 note added", formatSupplementalSummary(listOf(audioAtt), listOf("Belt off stops noise")))
+        assertEquals("2 clips · 1 note added", formatSupplementalSummary(listOf(videoAtt, audioAtt), listOf("Check cold start")))
+    }
+
+    @Test
+    fun serialization_handlesOptionalClipIndexAndLegacyMediaAttachmentWithoutTelemetry() {
+        val parser = Json { ignoreUnknownKeys = true }
+        val legacyAttJson = """{"id":"x1","fileName":"old.mp4","mimeType":"video/mp4","fileSizeBytes":100,"addedAtMs":5}"""
+        val legacyAtt = parser.decodeFromString<MediaAttachment>(legacyAttJson)
+        assertNull(legacyAtt.telemetry)
+
+        val momentJson = """{"timestamp_sec":2.5,"clip_index":1,"label":"Pulley wobble","modality":"audio_and_video","detail":"Visible in clip 2"}"""
+        val moment = parser.decodeFromString<TimelineMoment>(momentJson)
+        assertEquals(1, moment.clipIndex)
     }
 }

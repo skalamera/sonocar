@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -32,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
@@ -39,8 +41,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.sonocar.app.ui.theme.CyanPrimary
+import com.sonocar.app.ui.theme.ElectricBlue
 import com.sonocar.app.ui.theme.GlassSurface
 import com.sonocar.app.ui.theme.HairlineBorder
+import com.sonocar.app.ui.theme.TextMuted
 import com.sonocar.app.ui.theme.TextPrimary
 import com.sonocar.app.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
@@ -53,10 +57,14 @@ fun VideoPlayerCard(
     seekRequest: Pair<Long, Double>?,
     onPositionChanged: (Long) -> Unit,
     modifier: Modifier = Modifier,
-    isAudioOnly: Boolean = false
+    isAudioOnly: Boolean = false,
+    isActive: Boolean = true,
+    badgeLabel: String? = null,
+    displayFileName: String? = null
 ) {
     val context = LocalContext.current
     val file = remember(videoPath) { File(videoPath) }
+    val shownName = displayFileName?.takeIf { it.isNotBlank() } ?: file.name
     val shape = RoundedCornerShape(18.dp)
 
     if (!file.exists()) {
@@ -87,6 +95,12 @@ fun VideoPlayerCard(
     DisposableEffect(exoPlayer) {
         onDispose {
             exoPlayer.release()
+        }
+    }
+
+    LaunchedEffect(isActive, exoPlayer) {
+        if (!isActive && exoPlayer.isPlaying) {
+            exoPlayer.pause()
         }
     }
 
@@ -124,17 +138,18 @@ fun VideoPlayerCard(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "AUDIO-ONLY RECORDING",
+                    text = badgeLabel ?: "AUDIO-ONLY RECORDING",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = CyanPrimary
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = file.name,
+                    text = shownName,
                     style = MaterialTheme.typography.bodySmall,
                     color = TextPrimary,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Box(
@@ -165,31 +180,66 @@ fun VideoPlayerCard(
             }
         }
     } else {
-        Box(
+        Column(
             modifier = modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 9f)
                 .clip(shape)
                 .background(GlassSurface)
                 .border(1.dp, HairlineBorder, shape)
         ) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        player = exoPlayer
-                        useController = true
-                        layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                    }
-                },
-                update = { playerView ->
-                    if (playerView.player !== exoPlayer) {
-                        playerView.player = exoPlayer
-                    }
+            if (!badgeLabel.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Videocam,
+                        contentDescription = null,
+                        tint = ElectricBlue,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = ElectricBlue
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = shownName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-            )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            player = exoPlayer
+                            useController = true
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                    },
+                    update = { playerView ->
+                        if (playerView.player !== exoPlayer) {
+                            playerView.player = exoPlayer
+                        }
+                    }
+                )
+            }
         }
     }
 }

@@ -33,6 +33,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,6 +47,8 @@ import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -93,6 +98,8 @@ import com.sonocar.app.model.DiagnosticSession
 import com.sonocar.app.model.ProbableCause
 import com.sonocar.app.model.TimelineMoment
 import com.sonocar.app.model.TroubleshootingStep
+import com.sonocar.app.model.formatSupplementalSummary
+import com.sonocar.app.model.isAudioAttachment
 import com.sonocar.app.ui.components.CyanGradientButton
 import com.sonocar.app.ui.components.FormattedChatText
 import com.sonocar.app.ui.components.GlassCard
@@ -140,12 +147,8 @@ fun ReportScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
-    var seekRequest by remember { mutableStateOf<Pair<Long, Double>?>(null) }
+    var seekRequest by remember { mutableStateOf<Triple<Long, Int, Double>?>(null) }
     var isExportingPdf by remember { mutableStateOf(false) }
-
-    val triggerSeek: (Double) -> Unit = { sec ->
-        seekRequest = System.nanoTime() to sec
-    }
 
     Scaffold(
         containerColor = VoidBlack,
@@ -248,9 +251,70 @@ fun ReportScreen(
         }
     ) { innerPadding ->
         val audioOnly = session.isAudioSession()
-        val hasVideoEvidence = !audioOnly || session.extraAttachments.any {
-            !it.mimeType.startsWith("audio/", ignoreCase = true)
+        val mediaClips = remember(session, audioOnly) {
+            val clips = mutableListOf(
+                ReportMediaClip(
+                    id = session.id,
+                    index = 0,
+                    label = "Original",
+                    sourceBadge = if (audioOnly) "ORIGINAL · AUDIO" else "ORIGINAL · VIDEO",
+                    fileName = java.io.File(session.videoFilePath).name,
+                    filePath = session.videoFilePath,
+                    isAudio = audioOnly,
+                    telemetry = session.telemetry
+                )
+            )
+            val seenIds = mutableSetOf(session.id)
+            session.extraAttachments.forEachIndexed { idx, att ->
+                seenIds.add(att.id)
+                val isAttAudio = att.isAudioAttachment()
+                clips += ReportMediaClip(
+                    id = att.id,
+                    index = clips.size,
+                    label = "Clip ${idx + 2}",
+                    sourceBadge = if (isAttAudio) "ADDED · AUDIO" else "ADDED · VIDEO",
+                    fileName = att.fileName,
+                    filePath = att.filePath,
+                    isAudio = isAttAudio,
+                    telemetry = att.telemetry
+                )
+            }
+            var chatNum = 0
+            session.chatMessages.forEach { msg ->
+                msg.attachments.forEach { att ->
+                    if (seenIds.add(att.id)) {
+                        chatNum++
+                        val isAttAudio = att.isAudioAttachment()
+                        clips += ReportMediaClip(
+                            id = att.id,
+                            index = clips.size,
+                            label = "Chat $chatNum",
+                            sourceBadge = if (isAttAudio) "CHAT · AUDIO" else "CHAT · VIDEO",
+                            fileName = att.fileName,
+                            filePath = att.filePath,
+                            isAudio = isAttAudio,
+                            telemetry = att.telemetry
+                        )
+                    }
+                }
+            }
+            clips
         }
+        val hasVideoEvidence = mediaClips.any { !it.isAudio }
+        val supplementalSummary = remember(session.extraAttachments, session.additionalNotes) {
+            formatSupplementalSummary(session.extraAttachments, session.additionalNotes)
+        }
+        val pagerState = rememberPagerState(pageCount = { mediaClips.size.coerceAtLeast(1) })
+        val triggerSeek: (Int, Double) -> Unit = { targetClipIdx, sec ->
+            val clampedIdx = targetClipIdx.coerceIn(0, mediaClips.lastIndex)
+            seekRequest = Triple(System.nanoTime(), clampedIdx, sec)
+            scope.launch {
+                if (pagerState.currentPage != clampedIdx) {
+                    pagerState.animateScrollToPage(clampedIdx)
+                }
+            }
+        }
+
         if (activeRun != null) {
             AnalysisPipelineView(
                 state = activeRun,
@@ -286,25 +350,6 @@ fun ReportScreen(
                 }
             }
 
-            item {
-                VideoPlayerCard(
-                    videoPath = session.videoFilePath,
-                    seekRequest = seekRequest,
-                    onPositionChanged = { currentPosMs = it },
-                    isAudioOnly = audioOnly
-                )
-            }
-
-            val timeline = session.report?.timelineMoments.orEmpty()
-            if (timeline.isNotEmpty()) {
-                item {
-                    TimelineMomentsStrip(
-                        moments = timeline,
-                        onSeek = triggerSeek
-                    )
-                }
-            }
-
             session.report?.let { report ->
                 item {
                     UrgencyHeaderBanner(report = report)
@@ -329,6 +374,33 @@ fun ReportScreen(
                 }
             }
 
+            item {
+                MediaClipsCarousel(
+                    mediaClips = mediaClips,
+                    pagerState = pagerState,
+                    seekRequest = seekRequest,
+                    onSelectPage = { targetIdx ->
+                        scope.launch { pagerState.animateScrollToPage(targetIdx) }
+                    },
+                    onPositionChanged = { clipIdx, posMs ->
+                        if (pagerState.currentPage == clipIdx) {
+                            currentPosMs = posMs
+                        }
+                    }
+                )
+            }
+
+            val timeline = session.report?.timelineMoments.orEmpty()
+            if (timeline.isNotEmpty()) {
+                item {
+                    TimelineMomentsStrip(
+                        moments = timeline,
+                        totalClipCount = mediaClips.size,
+                        onSeek = triggerSeek
+                    )
+                }
+            }
+
             val report = session.report
             if (report == null) {
                 item {
@@ -343,34 +415,53 @@ fun ReportScreen(
                     item {
                         AcousticSectionContent(
                             telemetry = telemetry,
+                            telemetryLabel = null,
                             report = null,
                             currentPosMs = currentPosMs,
-                            onSeekSeconds = triggerSeek
+                            onSeekSeconds = { sec -> triggerSeek(0, sec) }
                         )
                     }
                 }
             } else {
                 when (safeTab) {
                     0 -> {
+                        if (supplementalSummary.isNotBlank()) {
+                            item {
+                                SupplementalUpdatePill("Updated with $supplementalSummary")
+                            }
+                        }
                         if (report.probableCauses.isEmpty()) {
                             item {
                                 Text("No probable causes returned.", color = TextSecondary)
                             }
                         } else {
                             items(report.probableCauses) { cause ->
-                                ProbableCauseCard(cause = cause)
+                                ProbableCauseCard(
+                                    cause = cause,
+                                    hasVideoEvidence = hasVideoEvidence
+                                )
                             }
                         }
                     }
                     1 -> {
                         item {
-                            val telemetry = session.telemetry
+                            val currentClip = mediaClips.getOrNull(pagerState.currentPage) ?: mediaClips.firstOrNull()
+                            val telemetry = currentClip?.telemetry ?: session.telemetry
+                            val telemetryClipIdx = if (currentClip?.telemetry != null) pagerState.currentPage else 0
+                            val telemetryLabel = if (mediaClips.size > 1) {
+                                if (currentClip?.telemetry != null) {
+                                    "Acoustic Telemetry · ${currentClip.label} (${currentClip.fileName})"
+                                } else {
+                                    "Acoustic Telemetry · Original (${mediaClips.firstOrNull()?.fileName.orEmpty()})"
+                                }
+                            } else null
                             if (telemetry != null) {
                                 AcousticSectionContent(
                                     telemetry = telemetry,
+                                    telemetryLabel = telemetryLabel,
                                     report = report,
-                                    currentPosMs = currentPosMs,
-                                    onSeekSeconds = triggerSeek
+                                    currentPosMs = if (telemetryClipIdx == pagerState.currentPage) currentPosMs else 0L,
+                                    onSeekSeconds = { sec -> triggerSeek(telemetryClipIdx, sec) }
                                 )
                             } else {
                                 AiAudioVisualOnlyCard(report = report)
@@ -396,6 +487,9 @@ fun ReportScreen(
                         item {
                             AskMechanicSection(
                                 session = session,
+                                hasVideoEvidence = hasVideoEvidence,
+                                totalClipCount = mediaClips.size,
+                                supplementalSummary = supplementalSummary,
                                 chatBusy = chatBusy,
                                 chatStatusText = chatStatusText,
                                 chatError = chatError,
@@ -617,10 +711,176 @@ private fun OfflineUpgradeBanner(
     }
 }
 
+private data class ReportMediaClip(
+    val id: String,
+    val index: Int,
+    val label: String,
+    val sourceBadge: String,
+    val fileName: String,
+    val filePath: String,
+    val isAudio: Boolean,
+    val telemetry: AcousticTelemetry?
+)
+
+@Composable
+private fun SupplementalUpdatePill(text: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(CyanPrimary.copy(alpha = 0.1f))
+            .border(1.dp, CyanPrimary.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = CyanPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun MediaClipsCarousel(
+    mediaClips: List<ReportMediaClip>,
+    pagerState: PagerState,
+    seekRequest: Triple<Long, Int, Double>?,
+    onSelectPage: (Int) -> Unit,
+    onPositionChanged: (Int, Long) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (mediaClips.size > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    mediaClips.forEachIndexed { idx, clip ->
+                        val selected = idx == pagerState.currentPage
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (selected) CyanPrimary.copy(alpha = 0.16f) else GlassSurface)
+                                .border(
+                                    1.dp,
+                                    if (selected) CyanPrimary else HairlineBorder,
+                                    RoundedCornerShape(999.dp)
+                                )
+                                .clickable { onSelectPage(idx) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (clip.isAudio) Icons.Rounded.Mic else Icons.Rounded.Videocam,
+                                contentDescription = null,
+                                tint = if (selected) CyanPrimary else TextSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = clip.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selected) CyanPrimary else TextSecondary
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(
+                        enabled = pagerState.currentPage > 0,
+                        onClick = { onSelectPage((pagerState.currentPage - 1).coerceAtLeast(0)) },
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(GlassSurface)
+                            .border(1.dp, HairlineBorder, CircleShape)
+                    ) {
+                        Icon(
+                            Icons.Rounded.ChevronLeft,
+                            contentDescription = "Previous recording",
+                            tint = if (pagerState.currentPage > 0) TextPrimary else TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    IconButton(
+                        enabled = pagerState.currentPage < mediaClips.lastIndex,
+                        onClick = { onSelectPage((pagerState.currentPage + 1).coerceAtMost(mediaClips.lastIndex)) },
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(GlassSurface)
+                            .border(1.dp, HairlineBorder, CircleShape)
+                    ) {
+                        Icon(
+                            Icons.Rounded.ChevronRight,
+                            contentDescription = "Next recording",
+                            tint = if (pagerState.currentPage < mediaClips.lastIndex) TextPrimary else TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxWidth()
+        ) { pageIdx ->
+            val clip = mediaClips[pageIdx]
+            val pageSeek = seekRequest?.takeIf { it.second == pageIdx }?.let { it.first to it.third }
+            val counterSuffix = if (mediaClips.size > 1) " (${pageIdx + 1}/${mediaClips.size})" else ""
+            VideoPlayerCard(
+                videoPath = clip.filePath,
+                seekRequest = pageSeek,
+                onPositionChanged = { posMs -> onPositionChanged(pageIdx, posMs) },
+                isAudioOnly = clip.isAudio,
+                isActive = pagerState.currentPage == pageIdx,
+                badgeLabel = "${clip.sourceBadge}$counterSuffix",
+                displayFileName = clip.fileName
+            )
+        }
+
+        if (mediaClips.size > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                mediaClips.forEachIndexed { idx, _ ->
+                    val active = idx == pagerState.currentPage
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 3.dp)
+                            .height(5.dp)
+                            .width(if (active) 18.dp else 6.dp)
+                            .clip(CircleShape)
+                            .background(if (active) CyanPrimary else HairlineBorder)
+                            .clickable { onSelectPage(idx) }
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun TimelineMomentsStrip(
     moments: List<TimelineMoment>,
-    onSeek: (Double) -> Unit
+    totalClipCount: Int,
+    onSeek: (Int, Double) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionEyebrow("KEY MOMENTS · TAP TO JUMP")
@@ -631,12 +891,14 @@ private fun TimelineMomentsStrip(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             moments.forEach { moment ->
+                val targetClip = (moment.clipIndex ?: 0).coerceIn(0, (totalClipCount - 1).coerceAtLeast(0))
+                val prefix = if (totalClipCount > 1) "C${targetClip + 1} · " else ""
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
                         .background(GlassSurfaceElevated)
                         .border(1.dp, CyanPrimary.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
-                        .clickable { onSeek(moment.timestampSec) }
+                        .clickable { onSeek(targetClip, moment.timestampSec) }
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -648,7 +910,7 @@ private fun TimelineMomentsStrip(
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        text = "${formatSeconds(moment.timestampSec)} · ${moment.label}",
+                        text = "$prefix${formatSeconds(moment.timestampSec)} · ${moment.label}",
                         style = MaterialTheme.typography.labelMedium,
                         color = TextPrimary,
                         fontWeight = FontWeight.SemiBold
@@ -701,7 +963,10 @@ private fun UrgencyHeaderBanner(report: DiagnosticReport) {
 }
 
 @Composable
-private fun ProbableCauseCard(cause: ProbableCause) {
+private fun ProbableCauseCard(
+    cause: ProbableCause,
+    hasVideoEvidence: Boolean
+) {
     val pct = cause.likelihoodPercent.coerceIn(0, 100)
     GlassCard(cornerRadius = 18.dp, contentPadding = 16.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -767,7 +1032,7 @@ private fun ProbableCauseCard(cause: ProbableCause) {
             if (cause.audioEvidence.isNotBlank()) {
                 EvidenceLine(label = "Audio Evidence", text = cause.audioEvidence, accent = CyanPrimary)
             }
-            if (cause.visualEvidence.isNotBlank() && !cause.visualEvidence.startsWith("N/A", ignoreCase = true)) {
+            if (hasVideoEvidence && cause.visualEvidence.isNotBlank() && !cause.visualEvidence.startsWith("N/A", ignoreCase = true)) {
                 EvidenceLine(label = "Video Evidence", text = cause.visualEvidence, accent = ElectricBlue)
             }
 
@@ -825,11 +1090,33 @@ private fun CostStat(title: String, value: String) {
 @Composable
 private fun AcousticSectionContent(
     telemetry: AcousticTelemetry,
+    telemetryLabel: String?,
     report: DiagnosticReport?,
     currentPosMs: Long,
     onSeekSeconds: (Double) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!telemetryLabel.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(GlassSurface)
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = telemetryLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
         if (telemetry.windFilterApplied || telemetry.windClippingDetected) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1117,7 +1404,9 @@ private fun RefineDiagnosisCard(
         }
     }
 
-    val priorCount = session.extraAttachments.size + session.additionalNotes.size
+    val summaryText = remember(session.extraAttachments, session.additionalNotes) {
+        formatSupplementalSummary(session.extraAttachments, session.additionalNotes)
+    }
 
     GlassCard(cornerRadius = 18.dp, contentPadding = 14.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1151,7 +1440,7 @@ private fun RefineDiagnosisCard(
                             color = TextPrimary
                         )
                         Text(
-                            text = if (priorCount > 0) "$priorCount supplemental item(s) added · Tap to add more"
+                            text = if (summaryText.isNotEmpty()) "$summaryText · Tap to add more"
                             else "Attach another angle, cold-start audio, or test results",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
@@ -1181,7 +1470,7 @@ private fun RefineDiagnosisCard(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = if (att.mimeType.startsWith("audio/")) Icons.Rounded.Mic else Icons.Rounded.Videocam,
+                                    imageVector = if (att.isAudioAttachment()) Icons.Rounded.Mic else Icons.Rounded.Videocam,
                                     contentDescription = null,
                                     tint = CyanPrimary,
                                     modifier = Modifier.size(13.dp)
@@ -1193,6 +1482,27 @@ private fun RefineDiagnosisCard(
                                     color = TextSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (session.additionalNotes.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        session.additionalNotes.forEachIndexed { idx, note ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(GlassSurfaceElevated.copy(alpha = 0.6f))
+                                    .border(1.dp, HairlineBorder, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "Note ${idx + 1}: $note",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
                                 )
                             }
                         }
@@ -1280,6 +1590,9 @@ private fun RefineDiagnosisCard(
 @Composable
 private fun AskMechanicSection(
     session: DiagnosticSession,
+    hasVideoEvidence: Boolean,
+    totalClipCount: Int,
+    supplementalSummary: String,
     chatBusy: Boolean,
     chatStatusText: String?,
     chatError: String?,
@@ -1327,6 +1640,10 @@ private fun AskMechanicSection(
             return
         }
 
+        if (supplementalSummary.isNotBlank() && session.chatMessages.isNotEmpty()) {
+            SupplementalUpdatePill("Context synced · $supplementalSummary")
+        }
+
         if (session.chatMessages.isEmpty()) {
             GlassCard(accentBorder = true) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1336,10 +1653,10 @@ private fun AskMechanicSection(
                         Text("Ask a Follow-Up Question", color = TextPrimary, fontWeight = FontWeight.Bold)
                     }
                         Text(
-                            text = if (session.isAudioSession()) {
-                                "Gemini still has the full context of your audio recording, FFT spectrum, and diagnosis — and you can attach new audio or video clips right here."
-                            } else {
-                                "Gemini still has the full context of your video, audio spectrum, and diagnosis — and you can attach additional video or audio clips right here."
+                            text = when {
+                                totalClipCount > 1 -> "Gemini has the full context of all $totalClipCount recordings (${if (hasVideoEvidence) "audio & video" else "audio"}), FFT telemetry, and your updated diagnosis — and you can attach additional video or audio clips right here."
+                                hasVideoEvidence -> "Gemini still has the full context of your video, audio spectrum, and diagnosis — and you can attach additional video or audio clips right here."
+                                else -> "Gemini still has the full context of your audio recording, FFT spectrum, and diagnosis — and you can attach new audio or video clips right here."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary

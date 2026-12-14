@@ -3,9 +3,11 @@ package com.sonocar.app.network
 import com.sonocar.app.model.AcousticTelemetry
 import com.sonocar.app.model.CaptureContext
 import com.sonocar.app.model.DiagnosticReport
+import com.sonocar.app.model.MediaAttachment
 import com.sonocar.app.model.VehicleDossier
 import com.sonocar.app.model.VehicleKnowledgeRegistry
 import com.sonocar.app.model.VehicleProfile
+import com.sonocar.app.model.isAudioAttachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -260,6 +262,10 @@ class GeminiDiagnosticClient {
         telemetry: AcousticTelemetry?,
         apiKey: String,
         model: String,
+        primaryFileName: String = "",
+        primaryIsAudio: Boolean = false,
+        existingAttachments: List<MediaAttachment> = emptyList(),
+        existingNotes: List<String> = emptyList(),
         dossier: VehicleDossier? = null,
         recalls: List<VehicleRecall> = emptyList(),
         workshopSnippets: List<WorkshopSnippet> = emptyList()
@@ -267,11 +273,9 @@ class GeminiDiagnosticClient {
         val trimmedKey = apiKey.trim()
         val trimmedContext = additionalContext.trim()
         val conditionsText = if (context.conditions.isEmpty()) "Not specified" else context.conditions.joinToString(", ") { it.label }
-        val clipLines = additionalMedia.mapIndexed { idx, m ->
-            val kind = if (m.file.mimeType.startsWith("audio/", ignoreCase = true)) "Audio" else "Video"
-            val ac = m.acousticSummary.takeIf { it.isNotBlank() }?.let { " | On-device FFT: $it" }.orEmpty()
-            "- Supplemental Clip ${idx + 1}: ${m.fileName} ($kind, ${m.file.mimeType})$ac"
-        }
+        val hasNewVideo = additionalMedia.any { !it.file.mimeType.startsWith("audio/", ignoreCase = true) }
+        val hasAnyVideo = hasNewVideo || !primaryIsAudio || existingAttachments.any { !it.isAudioAttachment() }
+
         val dossierBlock = dossier?.let { "\n\n${VehicleKnowledgeRegistry.formatForPrompt(it)}" } ?: ""
         val recallsBlock = if (recalls.isNotEmpty()) {
             val lines = recalls.take(5).joinToString("\n") { r ->
@@ -287,33 +291,74 @@ class GeminiDiagnosticClient {
             }
             "\n\nFACTORY WORKSHOP MANUAL EXCERPTS (\"$effectiveKey\"):\n$lines"
         } else ""
-        val telemetryLine = telemetry?.let {
-            "\n            PRIMARY RECORDING TELEMETRY: Peak ${it.dominantFrequencyHz.roundToInt()} Hz, Centroid ${it.spectralCentroidHz.roundToInt()} Hz, ${it.acousticCharacter}"
+
+        val primarySummary = telemetry?.let {
+            val cadence = if (it.isRhythmic && it.estimatedPulseHz != null) "Rhythmic ${it.estimatedPulseHz} Hz" else "Continuous"
+            val bands = "Bands L:${(it.lowBandRatio * 100).toInt()}% M:${(it.midBandRatio * 100).toInt()}% H:${(it.highBandRatio * 100).toInt()}%"
+            " | On-device FFT: Peak ${it.dominantFrequencyHz.roundToInt()} Hz · $cadence · ${it.acousticCharacter} · $bands"
         }.orEmpty()
+        val inventoryLines = mutableListOf<String>()
+        inventoryLines += "- Clip 0 (Original): ${primaryFileName.ifBlank { "Original recording" }} (${if (primaryIsAudio) "Audio" else "Video"})$primarySummary"
+        existingAttachments.forEachIndexed { idx, att ->
+            val kind = if (att.isAudioAttachment()) "Audio" else "Video"
+            val ac = att.acousticSummary.takeIf { it.isNotBlank() }?.let { " | On-device FFT: $it" }.orEmpty()
+            inventoryLines += "- Clip ${idx + 1} (Previously Added): ${att.fileName.ifBlank { "clip-${idx + 1}" }} ($kind)$ac"
+        }
+        val newClipOffset = 1 + existingAttachments.size
+        additionalMedia.forEachIndexed { idx, m ->
+            val clipIdx = newClipOffset + idx
+            val kind = if (m.file.mimeType.startsWith("audio/", ignoreCase = true)) "Audio" else "Video"
+            val ac = m.acousticSummary.takeIf { it.isNotBlank() }?.let { " | On-device FFT: $it" }.orEmpty()
+            inventoryLines += "- Clip $clipIdx (NEWLY ATTACHED NOW): ${m.fileName.ifBlank { "clip-$clipIdx" }} ($kind, ${m.file.mimeType})$ac"
+        }
+
         val vehicleNotesLine = vehicle.notes.trim().takeIf { it.isNotEmpty() }
-            ?.let { "\n            - Vehicle History / Mod Notes: $it" }
+            ?.let { "\n- Vehicle History / Mod Notes: $it" }
             ?: ""
+        val cleanPriorNotes = existingNotes.map { it.trim() }.filter { it.isNotEmpty() }
+        val priorNotesLine = if (cleanPriorNotes.isNotEmpty()) {
+            "\n- Earlier Added Notes: ${cleanPriorNotes.joinToString(" | ")}"
+        } else ""
+        val visualGuidanceBlock = if (hasAnyVideo) {
+            """
+CRITICAL — VIDEO FRAMES ARE PRESENT IN THIS SESSION:
+- One or more recordings in this session include VIDEO FRAMES. Completely override and discard any earlier "Audio-only recording" or "N/A" visual placeholders from prior turns.
+- Inspect the video frames of every attached video carefully (visible belts, pulleys, tensioners, hoses, fluid leaks, vibration/wobble, suspension/brake/exhaust components, warning lights, camera angle and movement).
+- Populate `visual_summary` with a thorough synthesis of what is visible in the video recording(s).
+- Populate `visual_observations` with concrete bullet points observed in the video frames (never output "Audio-only capture" or "N/A").
+- On EVERY item in `probable_causes`, populate `visual_evidence` with specific visual observations from the attached video supporting, narrowing, or noting what is/isn't visible for that cause (NEVER write "N/A (audio-only recording)").
+- Set `timeline_moments[].clip_index` (0-based matching the Session Media Inventory above) and set `timeline_moments[].modality` accurately ("audio", "video", or "audio_and_video").
+            """.trimIndent()
+        } else {
+            "- Audio-only session (no video frames provided yet): keep audio-only placeholders in `visual_summary`, `visual_observations`, and `probable_causes[].visual_evidence`, and set `timeline_moments[].clip_index` (0-based matching the Session Media Inventory above)."
+        }
 
         fun executeCall(useChain: Boolean): ResponseWrapper {
             val priorBlock = if (!useChain && priorSummary.isNotBlank()) {
-                "\n\n            PRIOR DIAGNOSTIC SUMMARY (refine/update with new evidence below):\n            $priorSummary"
+                "\n\nPRIOR DIAGNOSTIC SUMMARY (update/refine based on ALL evidence below):\n$priorSummary"
             } else ""
             val prompt = """
-                Re-evaluate and refine the vehicle noise diagnosis by integrating ALL newly submitted recordings and owner findings with the earlier session evidence.
+Re-evaluate and completely refresh the vehicle noise diagnosis by synthesizing EVERY recording and owner finding across the entire session.
 
-                VEHICLE CONTEXT:
-                - Vehicle: ${vehicle.summaryLine()}$vehicleNotesLine
-                - Primary Placement: ${context.zone.label} | Conditions: $conditionsText$telemetryLine$priorBlock
+VEHICLE CONTEXT:
+- Vehicle: ${vehicle.summaryLine()}$vehicleNotesLine
+- Primary Placement: ${context.zone.label} | Conditions: $conditionsText
+- Original Owner Notes: ${context.notes.trim().ifBlank { "None provided" }}$priorNotesLine$priorBlock
 
-                NEWLY ADDED EVIDENCE TO INCORPORATE:
-                ${if (clipLines.isNotEmpty()) clipLines.joinToString("\n") else "- No new media clips attached; new owner observations provided below."}
-                - Additional Owner Context / Test Findings: ${trimmedContext.ifBlank { "None provided" }}$dossierBlock$recallsBlock$workshopBlock
+SESSION MEDIA INVENTORY (0-indexed; set timeline_moments[].clip_index to match):
+${inventoryLines.joinToString("\n")}
 
-                INSTRUCTIONS:
-                1. Analyze every newly attached audio/video recording and correlate it with the earlier evidence and newly reported symptoms or test results.
-                2. Adjust `pinpointed_source_area`, `urgency_level`, and `probable_causes` likelihood percentages honestly based on whether the new evidence confirms, narrows down, or rules out earlier candidates.
-                3. Update `audio_summary`, `visual_summary`, `timeline_moments`, and `troubleshooting_steps` so the refreshed report reflects the full picture (cite any matching factory manual WIS codes or TSBs).
-                4. Strictly respect any aftermarket conversions, deletes, or modifications noted on the vehicle (e.g., if ABC hydraulics were converted to Strutmasters coil springs, NEVER suggest deleted ABC struts/accumulators/valve blocks).
+NEW OWNER CONTEXT / TEST FINDINGS SUBMITTED NOW:
+${trimmedContext.ifBlank { "None provided" }}$dossierBlock$recallsBlock$workshopBlock
+
+$visualGuidanceBlock
+
+INSTRUCTIONS:
+1. Analyze EVERY newly attached audio/video recording above and correlate it with Clip 0 and earlier findings — synthesize all clips together rather than only repeating the initial clip.
+2. Rewrite EVERY field of the diagnostic report (`headline`, `urgency_level`, `driveability_verdict`, `pinpointed_source_area`, `audio_summary`, `audio_characteristics`, `visual_summary`, `visual_observations`, `timeline_moments`, `probable_causes`, `troubleshooting_steps`, `follow_up_recording_tips`) so every tab reflects the complete updated evidence.
+3. Re-rank `probable_causes` likelihood percentages honestly and cite multi-clip evidence in `audio_evidence` (referencing Clip numbers/names when comparing recordings) and `visual_evidence`.
+4. Refresh `troubleshooting_steps` to reflect what new clips or owner test results already confirmed or ruled out, and refresh `follow_up_recording_tips` so you do not re-request angles already provided.
+5. Strictly respect any aftermarket conversions, deletes, or modifications noted on the vehicle (e.g., if ABC hydraulics were converted to Strutmasters coil springs, NEVER suggest deleted ABC struts/accumulators/valve blocks), and cite matching factory workshop manual codes or TSBs.
             """.trimIndent()
 
             val payload = buildJsonObject {
@@ -576,6 +621,7 @@ class GeminiDiagnosticClient {
                     put("type", "object")
                     putJsonObject("properties") {
                         put("timestamp_sec", buildJsonObject { put("type", "number") })
+                        put("clip_index", buildJsonObject { put("type", "integer") })
                         putString("label", "Short 2-5 word chip label")
                         putJsonObject("modality") {
                             put("type", "string")

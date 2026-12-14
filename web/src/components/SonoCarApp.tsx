@@ -21,9 +21,9 @@ import {
   resolveDefaultWorkshopKey,
 } from "@/lib/vehicleKnowledge";
 import {
+  analyzeAttachmentBlob,
   extractMonoPcmInBrowser,
   extractVideoMetadataAndThumbnail,
-  summarizeBlobAcoustics,
 } from "@/lib/audio/videoAnalyzer";
 import { analyzePcm } from "@/lib/audio/fft";
 import {
@@ -35,11 +35,13 @@ import {
   deleteSession,
   deleteGarageVehicle,
   getActiveVehicle,
+  getSessionAttachmentBlobs,
   getVideoBlob,
   loadActiveVehicleId,
   loadGarageVehicles,
   loadSelectedModel,
   loadSessions,
+  saveAttachmentBlobs,
   saveSelectedModel,
   saveSession,
   selectActiveGarageVehicle,
@@ -190,6 +192,7 @@ export function SonoCarApp({
   );
   const liveCaptureCallbackRef = useRef<((file: File) => void) | null>(null);
   const [activeBlob, setActiveBlob] = useState<Blob | null>(null);
+  const [attachmentBlobs, setAttachmentBlobs] = useState<Record<string, Blob>>({});
   const [analysis, setAnalysis] = useState<AnalysisProgress>({ kind: "idle" });
   const [chatBusy, setChatBusy] = useState(false);
   const [chatStatusText, setChatStatusText] = useState<string | null>(null);
@@ -275,6 +278,7 @@ export function SonoCarApp({
       const updated = await saveSession(session, blob);
       setSessions(updated);
       setActiveBlob(blob);
+      setAttachmentBlobs({});
       setRoute({
         name: "context",
         sessionId: id,
@@ -285,9 +289,18 @@ export function SonoCarApp({
     }
   };
 
+  const collectAttachmentIds = (s: DiagnosticSession): string[] => [
+    ...(s.extraAttachments ?? []).map((a) => a.id),
+    ...s.chatMessages.flatMap((m) => (m.attachments ?? []).map((a) => a.id)),
+  ];
+
   const openSession = async (session: DiagnosticSession) => {
-    const blob = await getVideoBlob(session.id);
+    const [blob, extras] = await Promise.all([
+      getVideoBlob(session.id),
+      getSessionAttachmentBlobs(session.id, collectAttachmentIds(session)),
+    ]);
     setActiveBlob(blob);
+    setAttachmentBlobs(extras);
     setChatError(null);
     if (!session.telemetry && !session.report) {
       const meta = blob
@@ -403,6 +416,7 @@ export function SonoCarApp({
         uri: string;
         mimeType: string;
       }> = [];
+      const newBlobEntries: Array<{ id: string; blob: Blob }> = [];
 
       if (files.length > 0) {
         setAnalysis({
@@ -415,8 +429,10 @@ export function SonoCarApp({
 
         for (let idx = 0; idx < files.length; idx++) {
           const f = files[idx];
+          const attId = crypto.randomUUID();
           const resolvedMime = inferMediaMimeType(f.name, f.type);
-          const acousticSummary = await summarizeBlobAcoustics(f);
+          const { telemetry: clipTelemetry, summary: acousticSummary } =
+            await analyzeAttachmentBlob(f);
           const uploaded = await uploadFileToGemini(
             f,
             f.name,
@@ -433,16 +449,18 @@ export function SonoCarApp({
               });
             }
           );
+          newBlobEntries.push({ id: attId, blob: f });
           uploadedAttachments.push({
             uri: uploaded.fileUri,
             mimeType: uploaded.fileMime || resolvedMime,
             meta: {
-              id: crypto.randomUUID(),
+              id: attId,
               fileName: f.name,
               mimeType: resolvedMime,
               fileSizeBytes: f.size,
               addedAtMs: Date.now(),
               acousticSummary: acousticSummary || undefined,
+              telemetry: clipTelemetry ?? undefined,
             },
           });
         }
@@ -501,6 +519,14 @@ export function SonoCarApp({
         body: JSON.stringify({
           previousInteractionId: existing.interactionId,
           primaryMedia,
+          primaryFileName: existing.fileName,
+          primaryIsAudio: isAudioMimeType(existing.mimeType, existing.fileName),
+          existingAttachments: (existing.extraAttachments ?? []).map((a) => ({
+            fileName: a.fileName,
+            mimeType: a.mimeType,
+            acousticSummary: a.acousticSummary,
+          })),
+          existingNotes: existing.additionalNotes ?? [],
           additionalMedia: uploadedAttachments.map((u) => ({
             uri: u.uri,
             mimeType: u.mimeType,
@@ -533,6 +559,17 @@ export function SonoCarApp({
         ...uploadedAttachments.map((u) => u.meta),
       ];
 
+      await saveAttachmentBlobs(sessionId, newBlobEntries);
+      if (newBlobEntries.length > 0) {
+        setAttachmentBlobs((prev) => {
+          const next = { ...prev };
+          for (const entry of newBlobEntries) {
+            next[entry.id] = entry.blob;
+          }
+          return next;
+        });
+      }
+
       const updatedSession: DiagnosticSession = {
         ...existing,
         report: json.report,
@@ -540,6 +577,7 @@ export function SonoCarApp({
         modelUsed: json.modelUsed ?? model,
         extraAttachments: nextExtras,
         additionalNotes: nextNotes,
+        checkedSteps: [],
       };
       setSessions(await saveSession(updatedSession));
       setAnalysis({ kind: "idle" });
@@ -776,6 +814,20 @@ export function SonoCarApp({
       ...session,
       chatMessages: [...session.chatMessages, userMsg],
     };
+    if (files.length > 0) {
+      const chatBlobEntries = files.map((f, i) => ({
+        id: attachmentMetas[i].id,
+        blob: f,
+      }));
+      await saveAttachmentBlobs(sessionId, chatBlobEntries);
+      setAttachmentBlobs((prev) => {
+        const next = { ...prev };
+        for (const entry of chatBlobEntries) {
+          next[entry.id] = entry.blob;
+        }
+        return next;
+      });
+    }
     setSessions(await saveSession(withUser));
 
     try {
@@ -790,8 +842,10 @@ export function SonoCarApp({
         const f = files[i];
         const meta = attachmentMetas[i];
         setChatStatusText(`Extracting audio FFT for ${f.name}...`);
-        const acousticSummary = await summarizeBlobAcoustics(f);
+        const { telemetry: clipTelemetry, summary: acousticSummary } =
+          await analyzeAttachmentBlob(f);
         meta.acousticSummary = acousticSummary || undefined;
+        meta.telemetry = clipTelemetry ?? undefined;
 
         const up = await uploadFileToGemini(
           f,
@@ -966,6 +1020,7 @@ export function SonoCarApp({
         <ReportView
           session={activeSession}
           videoBlob={activeBlob}
+          attachmentBlobs={attachmentBlobs}
           aiConfigured={aiConfigured}
           analysis={analysis}
           chatBusy={chatBusy}

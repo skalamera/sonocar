@@ -1,4 +1,4 @@
-import type { AcousticTelemetry } from "@/lib/models";
+import { formatTelemetrySummaryLine, type AcousticTelemetry } from "@/lib/models";
 import { analyzePcm } from "@/lib/audio/fft";
 import { applyRoadWindFilter, assessAudioQuality } from "@/lib/audio/windFilter";
 
@@ -176,17 +176,19 @@ export async function analyzeVideoAudioInBrowser(
   };
 }
 
-export async function summarizeBlobAcoustics(file: Blob): Promise<string> {
+export async function analyzeAttachmentBlob(
+  file: Blob
+): Promise<{ telemetry: AcousticTelemetry | null; summary: string }> {
   const { samples, sampleRateHz } = await extractMonoPcmInBrowser(file);
-  if (samples.length === 0) return "";
-  const t = analyzePcm(samples, sampleRateHz);
-  const parts = [
-    `Peak ${Math.round(t.dominantFrequencyHz)} Hz`,
-    t.isRhythmic && t.estimatedPulseHz !== null
-      ? `Rhythmic ${t.estimatedPulseHz} Hz`
-      : "Continuous",
-    t.acousticCharacter,
-    `Bands L:${Math.round(t.lowBandRatio * 100)}% M:${Math.round(t.midBandRatio * 100)}% H:${Math.round(t.highBandRatio * 100)}%`,
-  ];
-  return parts.join(" · ");
+  if (samples.length === 0) return { telemetry: null, summary: "" };
+  const telemetry = analyzePcm(samples, sampleRateHz);
+  return {
+    telemetry,
+    summary: formatTelemetrySummaryLine(telemetry),
+  };
+}
+
+export async function summarizeBlobAcoustics(file: Blob): Promise<string> {
+  const { summary } = await analyzeAttachmentBlob(file);
+  return summary;
 }

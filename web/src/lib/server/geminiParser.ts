@@ -102,7 +102,13 @@ export function parseDiagnosticReport(rawText: string): DiagnosticReport {
       ? parsed.visual_observations
       : [],
     timeline_moments: Array.isArray(parsed.timeline_moments)
-      ? parsed.timeline_moments
+      ? parsed.timeline_moments.map((m) => ({
+          ...m,
+          clip_index:
+            typeof m.clip_index === "number" && Number.isFinite(m.clip_index)
+              ? Math.max(0, Math.round(m.clip_index))
+              : undefined,
+        }))
       : [],
     probable_causes: Array.isArray(parsed.probable_causes)
       ? parsed.probable_causes
