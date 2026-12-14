@@ -248,6 +248,9 @@ fun ReportScreen(
         }
     ) { innerPadding ->
         val audioOnly = session.isAudioSession()
+        val hasVideoEvidence = !audioOnly || session.extraAttachments.any {
+            !it.mimeType.startsWith("audio/", ignoreCase = true)
+        }
         if (activeRun != null) {
             AnalysisPipelineView(
                 state = activeRun,
@@ -260,7 +263,7 @@ fun ReportScreen(
         }
 
         val tabs = if (session.report != null) {
-            listOf("Diagnosis", if (audioOnly) "Audio Analysis" else "Audio & Video", "Troubleshoot", "Ask AI")
+            listOf("Diagnosis", if (hasVideoEvidence) "Audio & Video" else "Audio Analysis", "Troubleshoot", "Ask AI")
         } else {
             listOf("Acoustic Telemetry")
         }
@@ -456,15 +459,36 @@ private fun AnalysisPipelineView(
     audioOnly: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val stages = if (audioOnly) {
-        listOf(
+    val mode = state.mode.ifBlank { if (audioOnly) "audio" else "video" }
+    val title = when (mode) {
+        "reanalyze_video", "reanalyze_audio", "reanalyze_context" -> "Refining Diagnosis"
+        "audio" -> "Analyzing Audio Recording"
+        else -> "Analyzing Vehicle Clip"
+    }
+    val stages = when (mode) {
+        "reanalyze_context" -> listOf(
+            1 to "Preparing vehicle context & service manuals",
+            4 to "Refining diagnosis & repair steps"
+        )
+        "reanalyze_video" -> listOf(
+            1 to "Extracting audio track & FFT spectrum",
+            2 to "Uploading additional video & audio to Gemini",
+            3 to "Processing video frames & audio",
+            4 to "Refining diagnosis & repair steps"
+        )
+        "reanalyze_audio" -> listOf(
+            1 to "Decoding audio & computing FFT spectrum",
+            2 to "Uploading additional audio to Gemini",
+            3 to "Processing audio track",
+            4 to "Refining diagnosis & repair steps"
+        )
+        "audio" -> listOf(
             1 to "Decoding audio & computing FFT spectrum",
             2 to "Uploading audio to Gemini",
             3 to "Processing audio track",
             4 to "Pinpointing car noise & repair steps"
         )
-    } else {
-        listOf(
+        else -> listOf(
             1 to "Extracting audio track & FFT spectrum",
             2 to "Uploading video & audio to Gemini",
             3 to "Processing video frames & audio",
@@ -490,7 +514,7 @@ private fun AnalysisPipelineView(
                     Spacer(Modifier.width(14.dp))
                     Column {
                         Text(
-                            text = if (audioOnly) "Analyzing Audio Recording" else "Analyzing Vehicle Clip",
+                            text = title,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary

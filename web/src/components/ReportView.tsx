@@ -40,6 +40,13 @@ import {
 import { urgencyBadgeClasses, urgencyDotClass } from "@/components/HomeView";
 import { ChatMessageRenderer } from "@/components/ChatMessageRenderer";
 
+export type AnalysisMode =
+  | "video"
+  | "audio"
+  | "reanalyze_video"
+  | "reanalyze_audio"
+  | "reanalyze_context";
+
 export type AnalysisProgress =
   | { kind: "idle" }
   | {
@@ -48,6 +55,7 @@ export type AnalysisProgress =
       stepIndex: number;
       message: string;
       uploadPercent?: number;
+      mode?: AnalysisMode;
     }
   | { kind: "error"; sessionId: string; message: string };
 
@@ -92,6 +100,10 @@ export function ReportView({
   const [pdfSavedToast, setPdfSavedToast] = useState(false);
 
   const audioOnly = isAudioMimeType(session.mimeType, session.fileName);
+  const hasVideoEvidence =
+    !audioOnly ||
+    (session.extraAttachments?.some((a) => !a.mimeType.startsWith("audio/")) ??
+      false);
 
   useEffect(() => {
     if (!videoBlob) {
@@ -175,7 +187,7 @@ export function ReportView({
   const tabs = session.report
     ? [
         "Diagnosis",
-        audioOnly ? "Audio Analysis" : "Audio & Video",
+        hasVideoEvidence ? "Audio & Video" : "Audio Analysis",
         "Troubleshoot",
         "Ask AI",
       ]
@@ -493,7 +505,7 @@ export function ReportView({
                         )}
 
                         {cause.visual_evidence &&
-                          !audioOnly &&
+                          hasVideoEvidence &&
                           !cause.visual_evidence
                             .toLowerCase()
                             .startsWith("n/a") && (
@@ -645,28 +657,56 @@ function AnalysisPipelineCard({
   run: Extract<AnalysisProgress, { kind: "running" }>;
   audioOnly: boolean;
 }) {
-  const stages = audioOnly
-    ? [
-        { idx: 1, label: "Decoding audio & computing FFT spectrum" },
-        { idx: 2, label: "Uploading audio to Gemini" },
-        { idx: 3, label: "Processing audio track" },
-        { idx: 4, label: "Pinpointing car noise & repair steps" },
-      ]
-    : [
-        { idx: 1, label: "Extracting audio track & FFT spectrum" },
-        { idx: 2, label: "Uploading video & audio to Gemini" },
-        { idx: 3, label: "Processing video frames & audio" },
-        { idx: 4, label: "Pinpointing car noise & repair steps" },
-      ];
+  const mode: AnalysisMode = run.mode ?? (audioOnly ? "audio" : "video");
+  const title =
+    mode === "reanalyze_video" ||
+    mode === "reanalyze_audio" ||
+    mode === "reanalyze_context"
+      ? "Refining Diagnosis"
+      : mode === "audio"
+        ? "Analyzing Audio Recording"
+        : "Analyzing Vehicle Clip";
+
+  const stages =
+    mode === "reanalyze_context"
+      ? [
+          { idx: 1, label: "Preparing vehicle context & service manuals" },
+          { idx: 4, label: "Refining diagnosis & repair steps" },
+        ]
+      : mode === "reanalyze_video"
+        ? [
+            { idx: 1, label: "Extracting audio track & FFT spectrum" },
+            { idx: 2, label: "Uploading additional video & audio to Gemini" },
+            { idx: 3, label: "Processing video frames & audio" },
+            { idx: 4, label: "Refining diagnosis & repair steps" },
+          ]
+        : mode === "reanalyze_audio"
+          ? [
+              { idx: 1, label: "Decoding audio & computing FFT spectrum" },
+              { idx: 2, label: "Uploading additional audio to Gemini" },
+              { idx: 3, label: "Processing audio track" },
+              { idx: 4, label: "Refining diagnosis & repair steps" },
+            ]
+          : mode === "audio"
+            ? [
+                { idx: 1, label: "Decoding audio & computing FFT spectrum" },
+                { idx: 2, label: "Uploading audio to Gemini" },
+                { idx: 3, label: "Processing audio track" },
+                { idx: 4, label: "Pinpointing car noise & repair steps" },
+              ]
+            : [
+                { idx: 1, label: "Extracting audio track & FFT spectrum" },
+                { idx: 2, label: "Uploading video & audio to Gemini" },
+                { idx: 3, label: "Processing video frames & audio" },
+                { idx: 4, label: "Pinpointing car noise & repair steps" },
+              ];
 
   return (
     <div className="glass-card-accent mt-8 rounded-3xl p-6">
       <div className="flex items-center gap-3.5">
         <div className="h-8 w-8 animate-spin rounded-full border-3 border-[#00E5FF]/25 border-t-[#00E5FF]" />
         <div>
-          <h2 className="text-lg font-bold text-[#F8FAFC]">
-            {audioOnly ? "Analyzing Audio Recording" : "Analyzing Vehicle Clip"}
-          </h2>
+          <h2 className="text-lg font-bold text-[#F8FAFC]">{title}</h2>
           <p className="text-xs text-[#00E5FF]">{run.message}</p>
         </div>
       </div>

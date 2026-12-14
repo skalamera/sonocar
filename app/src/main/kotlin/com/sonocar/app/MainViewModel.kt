@@ -41,7 +41,8 @@ sealed interface AnalysisProgressState {
     data class Running(
         val sessionId: String,
         val stepIndex: Int,
-        val message: String
+        val message: String,
+        val mode: String = ""
     ) : AnalysisProgressState
     data class Error(
         val sessionId: String,
@@ -192,10 +193,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val videoFile = File(baseSession.videoFilePath)
+                val isAudioPrimary = baseSession.isAudioSession()
+                val runMode = if (isAudioPrimary) "audio" else "video"
                 _analysisState.value = AnalysisProgressState.Running(
                     sessionId = sessionId,
                     stepIndex = 1,
-                    message = "Extracting audio track & running FFT spectrum analysis..."
+                    message = "Extracting audio track & running FFT spectrum analysis...",
+                    mode = runMode
                 )
 
                 val thumbPath = baseSession.thumbnailPath
@@ -209,7 +213,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _analysisState.value = AnalysisProgressState.Running(
                         sessionId = sessionId,
                         stepIndex = 1,
-                        message = "Isolating mechanical audio & removing road/wind noise..."
+                        message = "Isolating mechanical audio & removing road/wind noise...",
+                        mode = runMode
                     )
                     val filteredSamples = AudioWindFilter.applyRoadWindFilter(pcm.samples, pcm.sampleRateHz)
                     val outWav = sessionRepo.createFilteredAudioFile(sessionId)
@@ -239,11 +244,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
-                val isAudioPrimary = baseSession.isAudioSession()
                 _analysisState.value = AnalysisProgressState.Running(
                     sessionId = sessionId,
                     stepIndex = 2,
-                    message = if (isAudioPrimary) "Uploading audio to Gemini..." else "Uploading video & audio to Gemini..."
+                    message = if (isAudioPrimary) "Uploading audio to Gemini..." else "Uploading video & audio to Gemini...",
+                    mode = runMode
                 )
 
                 val uploaded = geminiClient.uploadVideoAndAwaitActive(
@@ -254,7 +259,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _analysisState.value = AnalysisProgressState.Running(
                             sessionId = sessionId,
                             stepIndex = step,
-                            message = stageMsg
+                            message = stageMsg,
+                            mode = runMode
                         )
                     }
                 )
@@ -263,7 +269,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _analysisState.value = AnalysisProgressState.Running(
                         sessionId = sessionId,
                         stepIndex = 2,
-                        message = "Uploading filtered audio track..."
+                        message = "Uploading filtered audio track...",
+                        mode = runMode
                     )
                     geminiClient.uploadVideoAndAwaitActive(
                         videoFile = filteredFile,
@@ -273,7 +280,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             _analysisState.value = AnalysisProgressState.Running(
                                 sessionId = sessionId,
                                 stepIndex = step,
-                                message = "Filtered audio: $stageMsg"
+                                message = "Filtered audio: $stageMsg",
+                                mode = runMode
                             )
                         },
                         mimeTypeOverride = "audio/wav"
@@ -303,7 +311,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _analysisState.value = AnalysisProgressState.Running(
                     sessionId = sessionId,
                     stepIndex = 4,
-                    message = "Fetching vehicle-specific data & diagnosing with $model..."
+                    message = "Fetching vehicle-specific data & diagnosing with $model...",
+                    mode = runMode
                 )
 
                 val (recalls, workshopSnippets) = coroutineScope {
@@ -409,16 +418,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val resolver = getApplication<Application>().contentResolver
                 val uploadedAttachments = mutableListOf<UploadedMediaAttachment>()
                 val attachmentMetas = mutableListOf<MediaAttachment>()
+                var reanalyzeMode = if (attachmentUris.isEmpty()) "reanalyze_context" else "reanalyze_audio"
 
                 if (attachmentUris.isNotEmpty()) {
+                    if (attachmentUris.any { resolver.getType(it)?.lowercase()?.startsWith("video/") == true }) {
+                        reanalyzeMode = "reanalyze_video"
+                    }
                     _analysisState.value = AnalysisProgressState.Running(
                         sessionId = sessionId,
                         stepIndex = 1,
-                        message = "Analyzing ${attachmentUris.size} new recording(s)..."
+                        message = "Preparing ${attachmentUris.size} new recording(s)...",
+                        mode = reanalyzeMode
                     )
-                    attachmentUris.forEachIndexed { idx, uri ->
+                    val imported = attachmentUris.map { uri ->
                         val attId = UUID.randomUUID().toString()
-                        val (file, displayName, isAudio) = sessionRepo.importAttachmentUri(resolver, uri, attId)
+                        attId to sessionRepo.importAttachmentUri(resolver, uri, attId)
+                    }
+                    reanalyzeMode = if (imported.any { !it.second.third }) "reanalyze_video" else "reanalyze_audio"
+                    _analysisState.value = AnalysisProgressState.Running(
+                        sessionId = sessionId,
+                        stepIndex = 1,
+                        message = "Analyzing ${imported.size} new recording(s)...",
+                        mode = reanalyzeMode
+                    )
+                    imported.forEachIndexed { idx, (attId, triple) ->
+                        val (file, displayName, isAudio) = triple
                         val acousticSummary = summarizeFileAcoustics(file)
                         val uploaded = geminiClient.uploadVideoAndAwaitActive(
                             videoFile = file,
@@ -428,7 +452,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 _analysisState.value = AnalysisProgressState.Running(
                                     sessionId = sessionId,
                                     stepIndex = step,
-                                    message = if (attachmentUris.size > 1) "Clip ${idx + 1}/${attachmentUris.size}: $stageMsg" else stageMsg
+                                    message = if (imported.size > 1) "Clip ${idx + 1}/${imported.size}: $stageMsg" else stageMsg,
+                                    mode = reanalyzeMode
                                 )
                             }
                         )
@@ -462,7 +487,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 _analysisState.value = AnalysisProgressState.Running(
                                     sessionId = sessionId,
                                     stepIndex = step,
-                                    message = "Original recording: $stageMsg"
+                                    message = "Original recording: $stageMsg",
+                                    mode = reanalyzeMode
                                 )
                             }
                         )
@@ -483,7 +509,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _analysisState.value = AnalysisProgressState.Running(
                     sessionId = sessionId,
                     stepIndex = 4,
-                    message = "Refining diagnosis with $model..."
+                    message = "Refining diagnosis with $model...",
+                    mode = reanalyzeMode
                 )
 
                 val (recalls, workshopSnippets) = coroutineScope {

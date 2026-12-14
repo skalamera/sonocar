@@ -1,7 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { EMPTY_VEHICLE, formatVehicleDisplayName, inferMediaMimeType } from "@/lib/models";
+import {
+  EMPTY_VEHICLE,
+  formatVehicleDisplayName,
+  inferMediaMimeType,
+  isAudioMimeType,
+} from "@/lib/models";
 import type {
   CaptureContext,
   DiagnosticReport,
@@ -43,7 +48,11 @@ import {
 import { HomeView } from "@/components/HomeView";
 import { GarageView } from "@/components/GarageView";
 import { ContextSetupView } from "@/components/ContextSetupView";
-import { ReportView, type AnalysisProgress } from "@/components/ReportView";
+import {
+  ReportView,
+  type AnalysisMode,
+  type AnalysisProgress,
+} from "@/components/ReportView";
 import { SettingsView } from "@/components/SettingsView";
 import { LiveCameraModal } from "@/components/LiveCameraModal";
 import { LandingRevealView } from "@/components/LandingRevealView";
@@ -380,6 +389,15 @@ export function SonoCarApp({
     if (!trimmedContext && files.length === 0) return;
 
     try {
+      const reanalyzeMode: AnalysisMode =
+        files.length > 0
+          ? files.some(
+              (f) => !isAudioMimeType(inferMediaMimeType(f.name, f.type), f.name)
+            )
+            ? "reanalyze_video"
+            : "reanalyze_audio"
+          : "reanalyze_context";
+
       const uploadedAttachments: Array<{
         meta: MediaAttachment;
         uri: string;
@@ -392,6 +410,7 @@ export function SonoCarApp({
           sessionId,
           stepIndex: 1,
           message: `Analyzing ${files.length} new recording(s) on-device...`,
+          mode: reanalyzeMode,
         });
 
         for (let idx = 0; idx < files.length; idx++) {
@@ -410,6 +429,7 @@ export function SonoCarApp({
                 stepIndex: stage === "processing" ? 3 : 2,
                 message: msg,
                 uploadPercent: pct,
+                mode: reanalyzeMode,
               });
             }
           );
@@ -450,6 +470,7 @@ export function SonoCarApp({
                 stepIndex: stage === "processing" ? 3 : 2,
                 message: msg,
                 uploadPercent: pct,
+                mode: reanalyzeMode,
               });
             }
           );
@@ -467,6 +488,7 @@ export function SonoCarApp({
         sessionId,
         stepIndex: 4,
         message: `Refining diagnosis with ${model}...`,
+        mode: reanalyzeMode,
       });
 
       const priorSummary = existing.report
@@ -556,6 +578,16 @@ export function SonoCarApp({
     setRoute({ name: "report", sessionId });
 
     try {
+      const resolvedPrimaryMime = inferMediaMimeType(
+        existing.fileName,
+        existing.mimeType || blob?.type
+      );
+      const isPrimaryAudio = isAudioMimeType(
+        resolvedPrimaryMime,
+        existing.fileName
+      );
+      const runMode: AnalysisMode = isPrimaryAudio ? "audio" : "video";
+
       setAnalysis({
         kind: "running",
         sessionId,
@@ -563,6 +595,7 @@ export function SonoCarApp({
         message: context.windFilterEnabled
           ? "Isolating mechanical audio & removing road/wind noise..."
           : "Extracting audio waveform & FFT spectrum on-device...",
+        mode: runMode,
       });
 
       const pcm = blob
@@ -608,11 +641,6 @@ export function SonoCarApp({
         throw new Error("Video clip is no longer in browser storage.");
       }
 
-      const resolvedPrimaryMime = inferMediaMimeType(
-        existing.fileName,
-        existing.mimeType || blob.type
-      );
-      const isPrimaryAudio = resolvedPrimaryMime.startsWith("audio/");
       const onUploadStage = (
         stage: "init" | "uploading" | "processing",
         msg: string,
@@ -624,6 +652,7 @@ export function SonoCarApp({
           stepIndex: stage === "processing" ? 3 : 2,
           message: msg,
           uploadPercent: pct,
+          mode: runMode,
         });
       };
 
@@ -652,6 +681,7 @@ export function SonoCarApp({
         sessionId,
         stepIndex: 4,
         message: `Pinpointing car noise with ${selectedModel}...`,
+        mode: runMode,
       });
 
       const diagRes = await fetch("/api/diagnose", {
