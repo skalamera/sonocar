@@ -5,15 +5,29 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class VehicleProfile(
+    val id: String = "",
     val year: String = "",
     val make: String = "",
     val model: String = "",
+    val trim: String = "",
     val engine: String = "",
-    val mileage: String = ""
+    val mileage: String = "",
+    val vin: String = "",
+    val workshopLibraryKey: String = "",
+    val notes: String = ""
 ) {
     fun displayName(): String {
-        val parts = listOf(year, make, model).map { it.trim() }.filter { it.isNotEmpty() }
-        return if (parts.isEmpty()) "Unspecified Vehicle" else parts.joinToString(" ")
+        val baseModel = listOf(year, make, model).map { it.trim() }.filter { it.isNotEmpty() }
+        val trimClean = trim.trim()
+        val withTrim = if (
+            trimClean.isNotEmpty() &&
+            !model.contains(trimClean, ignoreCase = true)
+        ) {
+            baseModel + trimClean
+        } else {
+            baseModel
+        }
+        return if (withTrim.isEmpty()) "Unspecified Vehicle" else withTrim.joinToString(" ")
     }
 
     fun summaryLine(): String {

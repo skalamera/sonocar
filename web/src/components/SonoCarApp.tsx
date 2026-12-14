@@ -23,15 +23,20 @@ import {
 } from "@/lib/audio/windFilter";
 import {
   deleteSession,
+  deleteGarageVehicle,
+  getActiveVehicle,
   getVideoBlob,
-  loadDefaultVehicle,
+  loadActiveVehicleId,
+  loadGarageVehicles,
   loadSelectedModel,
   loadSessions,
-  saveDefaultVehicle,
   saveSelectedModel,
   saveSession,
+  selectActiveGarageVehicle,
+  upsertGarageVehicle,
 } from "@/lib/storage";
 import { HomeView } from "@/components/HomeView";
+import { GarageView } from "@/components/GarageView";
 import { ContextSetupView } from "@/components/ContextSetupView";
 import { ReportView, type AnalysisProgress } from "@/components/ReportView";
 import { SettingsView } from "@/components/SettingsView";
@@ -46,6 +51,7 @@ import {
 type ViewRoute =
   | { name: "landing" }
   | { name: "home" }
+  | { name: "garage" }
   | { name: "context"; sessionId: string; durationMs: number }
   | { name: "report"; sessionId: string }
   | { name: "settings" };
@@ -155,6 +161,8 @@ export function SonoCarApp({
 }) {
   const [route, setRoute] = useState<ViewRoute | null>(null);
   const [sessions, setSessions] = useState<DiagnosticSession[]>([]);
+  const [garageVehicles, setGarageVehicles] = useState<VehicleProfile[]>([]);
+  const [activeVehicleId, setActiveVehicleId] = useState<string | null>(null);
   const [defaultVehicle, setDefaultVehicle] =
     useState<VehicleProfile>(EMPTY_VEHICLE);
   const [selectedModel, setSelectedModel] =
@@ -175,7 +183,10 @@ export function SonoCarApp({
     setRoute(
       checkShouldShowIntroOnBoot() ? { name: "landing" } : { name: "home" }
     );
-    setDefaultVehicle(loadDefaultVehicle());
+    const vehicles = loadGarageVehicles();
+    setGarageVehicles(vehicles);
+    setActiveVehicleId(loadActiveVehicleId() ?? vehicles[0]?.id ?? null);
+    setDefaultVehicle(getActiveVehicle());
     setSelectedModel(loadSelectedModel());
     loadSessions().then(setSessions);
 
@@ -286,11 +297,13 @@ export function SonoCarApp({
     setSessions(await saveSession(baseSession));
 
     if (
-      formatVehicleDisplayName(defaultVehicle) === "Unspecified Vehicle" &&
+      garageVehicles.length === 0 &&
       formatVehicleDisplayName(vehicle) !== "Unspecified Vehicle"
     ) {
-      saveDefaultVehicle(vehicle);
-      setDefaultVehicle(vehicle);
+      const next = upsertGarageVehicle(vehicle, true);
+      setGarageVehicles(next);
+      setActiveVehicleId(loadActiveVehicleId());
+      setDefaultVehicle(getActiveVehicle());
     }
 
     setRoute({ name: "report", sessionId });
@@ -548,6 +561,7 @@ export function SonoCarApp({
         body: JSON.stringify({
           previousInteractionId: session.interactionId,
           question,
+          workshopLibraryKey: session.vehicle.workshopLibraryKey,
           model: session.modelUsed || selectedModel,
         }),
       });
@@ -620,6 +634,7 @@ export function SonoCarApp({
           sessions={sessions}
           aiConfigured={aiConfigured}
           defaultVehicle={defaultVehicle}
+          garageCount={garageVehicles.length}
           isImporting={isImporting}
           onSelectVideoFile={(file, zone) =>
             ingestVideoBlob(file, file.name, file.type || "video/mp4", zone)
@@ -629,17 +644,45 @@ export function SonoCarApp({
           onDeleteSession={async (id) => {
             setSessions(await deleteSession(id));
           }}
+          onOpenGarage={() => setRoute({ name: "garage" })}
           onOpenSettings={() => setRoute({ name: "settings" })}
+        />
+      )}
+
+      {route.name === "garage" && (
+        <GarageView
+          vehicles={garageVehicles}
+          activeVehicleId={activeVehicleId}
+          onBack={() => setRoute({ name: "home" })}
+          onSelectActive={(id) => {
+            selectActiveGarageVehicle(id);
+            setActiveVehicleId(loadActiveVehicleId());
+            setDefaultVehicle(getActiveVehicle());
+          }}
+          onSaveVehicle={(vehicle, setActive) => {
+            const next = upsertGarageVehicle(vehicle, setActive);
+            setGarageVehicles(next);
+            setActiveVehicleId(loadActiveVehicleId());
+            setDefaultVehicle(getActiveVehicle());
+          }}
+          onDeleteVehicle={(id) => {
+            const next = deleteGarageVehicle(id);
+            setGarageVehicles(next);
+            setActiveVehicleId(loadActiveVehicleId());
+            setDefaultVehicle(getActiveVehicle());
+          }}
         />
       )}
 
       {route.name === "context" && activeSession && (
         <ContextSetupView
           session={activeSession}
+          garageVehicles={garageVehicles}
           videoBlob={activeBlob}
           durationMs={route.durationMs}
           aiConfigured={aiConfigured}
           onBack={() => setRoute({ name: "home" })}
+          onOpenGarage={() => setRoute({ name: "garage" })}
           onStartAnalysis={(vehicle, context, useAi) =>
             runDiagnosis(activeSession.id, vehicle, context, useAi)
           }
@@ -677,14 +720,11 @@ export function SonoCarApp({
         <SettingsView
           aiConfigured={aiConfigured}
           initialModel={selectedModel}
-          initialVehicle={defaultVehicle}
           onBack={() => setRoute({ name: "home" })}
           onReplayIntro={() => setRoute({ name: "landing" })}
-          onSave={(model, vehicle) => {
+          onSave={(model) => {
             saveSelectedModel(model);
-            saveDefaultVehicle(vehicle);
             setSelectedModel(model);
-            setDefaultVehicle(vehicle);
           }}
         />
       )}

@@ -15,12 +15,14 @@ import {
 import {
   DRIVING_CONDITIONS,
   RECORDING_ZONES,
+  formatVehicleDisplayName,
   type CaptureContext,
   type DiagnosticSession,
   type DrivingCondition,
   type RecordingZone,
   type VehicleProfile,
 } from "@/lib/models";
+import { matchVehicleDossier } from "@/lib/vehicleKnowledge";
 import { extractMonoPcmInBrowser } from "@/lib/audio/videoAnalyzer";
 import {
   applyRoadWindFilter,
@@ -42,17 +44,21 @@ type PreviewState =
 
 export function ContextSetupView({
   session,
+  garageVehicles,
   videoBlob,
   durationMs,
   aiConfigured,
   onBack,
+  onOpenGarage,
   onStartAnalysis,
 }: {
   session: DiagnosticSession;
+  garageVehicles: VehicleProfile[];
   videoBlob: Blob | null;
   durationMs: number;
   aiConfigured: boolean;
   onBack: () => void;
+  onOpenGarage: () => void;
   onStartAnalysis: (
     vehicle: VehicleProfile,
     context: CaptureContext,
@@ -73,11 +79,22 @@ export function ContextSetupView({
   const [playingMode, setPlayingMode] = useState<"orig" | "filt" | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
+  const [selectedVehicleId, setSelectedVehicleId] = useState(
+    session.vehicle.id ?? ""
+  );
   const [year, setYear] = useState(session.vehicle.year);
   const [make, setMake] = useState(session.vehicle.make);
   const [model, setModel] = useState(session.vehicle.model);
+  const [trim, setTrim] = useState(session.vehicle.trim ?? "");
   const [engine, setEngine] = useState(session.vehicle.engine);
   const [mileage, setMileage] = useState(session.vehicle.mileage);
+  const [vin, setVin] = useState(session.vehicle.vin ?? "");
+  const [workshopLibraryKey, setWorkshopLibraryKey] = useState(
+    session.vehicle.workshopLibraryKey ?? ""
+  );
+  const [vehicleNotes, setVehicleNotes] = useState(
+    session.vehicle.notes ?? ""
+  );
 
   const sizeMb = (session.fileSizeBytes / (1024 * 1024)).toFixed(1);
 
@@ -180,7 +197,18 @@ export function ContextSetupView({
   const handleSubmit = (useAi: boolean) => {
     stopPreviewPlayback();
     onStartAnalysis(
-      { year, make, model, engine, mileage },
+      {
+        id: selectedVehicleId,
+        year,
+        make,
+        model,
+        trim,
+        engine,
+        mileage,
+        vin,
+        workshopLibraryKey,
+        notes: vehicleNotes,
+      },
       {
         zone,
         conditions,
@@ -449,12 +477,84 @@ export function ContextSetupView({
 
           {/* Vehicle details */}
           <section className="glass-card rounded-2xl p-4">
-            <div className="mb-3 flex items-center gap-2">
-              <span className="h-3 w-[3px] rounded-full bg-[#00E5FF]" />
-              <span className="text-[10.5px] font-bold tracking-[0.1em] text-[#94A3B8]">
-                VEHICLE DETAILS
-              </span>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="h-3 w-[3px] rounded-full bg-[#00E5FF]" />
+                <span className="text-[10.5px] font-bold tracking-[0.1em] text-[#94A3B8]">
+                  VEHICLE DETAILS
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenGarage}
+                className="text-xs font-semibold text-[#00E5FF] hover:underline"
+              >
+                Manage Garage
+              </button>
             </div>
+
+            {garageVehicles.length > 0 && (
+              <div className="mb-3 flex flex-wrap gap-1.5">
+                {garageVehicles.map((gv, gi) => {
+                  const selected =
+                    selectedVehicleId === (gv.id ?? "") &&
+                    year === gv.year &&
+                    make === gv.make &&
+                    model === gv.model;
+                  return (
+                    <button
+                      key={gv.id || gi}
+                      type="button"
+                      onClick={() => {
+                        setSelectedVehicleId(gv.id ?? "");
+                        setYear(gv.year);
+                        setMake(gv.make);
+                        setModel(gv.model);
+                        setTrim(gv.trim ?? "");
+                        setEngine(gv.engine);
+                        setMileage(gv.mileage);
+                        setVin(gv.vin ?? "");
+                        setWorkshopLibraryKey(gv.workshopLibraryKey ?? "");
+                        setVehicleNotes(gv.notes ?? "");
+                      }}
+                      className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                        selected
+                          ? "border-[#00E5FF]/70 bg-[#00E5FF]/20 text-[#00E5FF]"
+                          : "border-[#1E2B3E] bg-[#151E2E]/60 text-[#94A3B8] hover:text-white"
+                      }`}
+                    >
+                      {formatVehicleDisplayName(gv)}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {(() => {
+              const matched = matchVehicleDossier({
+                year,
+                make,
+                model,
+                trim,
+                engine,
+                mileage,
+              });
+              if (!matched && !workshopLibraryKey) return null;
+              return (
+                <div className="mb-3 flex flex-wrap gap-1.5">
+                  {matched && (
+                    <span className="inline-flex items-center rounded-full border border-[#00E5FF]/40 bg-[#00E5FF]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#00E5FF]">
+                      {matched.chassisCode} Diagnostic Profile Active
+                    </span>
+                  )}
+                  {workshopLibraryKey && (
+                    <span className="inline-flex items-center rounded-full border border-[#38BDF8]/40 bg-[#38BDF8]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#38BDF8]">
+                      Workshop: {workshopLibraryKey}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
             <div className="grid grid-cols-3 gap-2.5">
               <input
                 type="text"

@@ -16,6 +16,7 @@ export async function POST(req: Request) {
     const body = (await req.json()) as {
       previousInteractionId?: string;
       question?: string;
+      workshopLibraryKey?: string;
       model?: string;
     };
 
@@ -29,6 +30,7 @@ export async function POST(req: Request) {
     const result = await askFollowUp({
       previousInteractionId: body.previousInteractionId.trim(),
       question: body.question.trim(),
+      workshopLibraryKey: body.workshopLibraryKey,
       model: body.model,
     });
 

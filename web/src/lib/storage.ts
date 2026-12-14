@@ -1,6 +1,7 @@
 import { openDB, type IDBPDatabase } from "idb";
 import {
   EMPTY_VEHICLE,
+  formatVehicleDisplayName,
   type DiagnosticSession,
   type GeminiModelId,
   type VehicleProfile,
@@ -12,6 +13,8 @@ const SESSIONS_STORE = "sessions";
 const VIDEOS_STORE = "videos";
 
 const KEY_DEFAULT_VEHICLE = "sonocar_default_vehicle";
+const KEY_GARAGE_VEHICLES = "sonocar_garage_vehicles";
+const KEY_ACTIVE_VEHICLE_ID = "sonocar_active_vehicle_id";
 const KEY_SELECTED_MODEL = "sonocar_selected_model";
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
@@ -78,20 +81,109 @@ export async function deleteSession(
   return loadSessions();
 }
 
-export function loadDefaultVehicle(): VehicleProfile {
-  if (typeof window === "undefined") return EMPTY_VEHICLE;
+export function loadGarageVehicles(): VehicleProfile[] {
+  if (typeof window === "undefined") return [];
   try {
-    const raw = window.localStorage.getItem(KEY_DEFAULT_VEHICLE);
-    if (!raw) return EMPTY_VEHICLE;
-    return { ...EMPTY_VEHICLE, ...(JSON.parse(raw) as Partial<VehicleProfile>) };
+    const raw = window.localStorage.getItem(KEY_GARAGE_VEHICLES);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<VehicleProfile>[];
+      if (Array.isArray(parsed)) {
+        return parsed.map((v) => ({ ...EMPTY_VEHICLE, ...v }));
+      }
+    }
+    // Migrate legacy single default vehicle if present
+    const legacyRaw = window.localStorage.getItem(KEY_DEFAULT_VEHICLE);
+    if (legacyRaw) {
+      const legacy = {
+        ...EMPTY_VEHICLE,
+        ...(JSON.parse(legacyRaw) as Partial<VehicleProfile>),
+      };
+      if (formatVehicleDisplayName(legacy) !== "Unspecified Vehicle") {
+        const id = legacy.id || crypto.randomUUID();
+        const migrated = [{ ...legacy, id }];
+        saveGarageVehicles(migrated);
+        saveActiveVehicleId(id);
+        return migrated;
+      }
+    }
+    return [];
   } catch {
-    return EMPTY_VEHICLE;
+    return [];
   }
 }
 
-export function saveDefaultVehicle(vehicle: VehicleProfile): void {
+export function saveGarageVehicles(vehicles: VehicleProfile[]): void {
   if (typeof window === "undefined") return;
-  window.localStorage.setItem(KEY_DEFAULT_VEHICLE, JSON.stringify(vehicle));
+  window.localStorage.setItem(KEY_GARAGE_VEHICLES, JSON.stringify(vehicles));
+}
+
+export function loadActiveVehicleId(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(KEY_ACTIVE_VEHICLE_ID);
+}
+
+export function saveActiveVehicleId(id: string | null): void {
+  if (typeof window === "undefined") return;
+  if (!id) {
+    window.localStorage.removeItem(KEY_ACTIVE_VEHICLE_ID);
+  } else {
+    window.localStorage.setItem(KEY_ACTIVE_VEHICLE_ID, id);
+  }
+}
+
+export function getActiveVehicle(): VehicleProfile {
+  const list = loadGarageVehicles();
+  if (list.length === 0) return EMPTY_VEHICLE;
+  const activeId = loadActiveVehicleId();
+  return list.find((v) => v.id === activeId) ?? list[0];
+}
+
+export function upsertGarageVehicle(
+  vehicle: VehicleProfile,
+  setActive = true
+): VehicleProfile[] {
+  const list = loadGarageVehicles();
+  const normalizedId = vehicle.id || crypto.randomUUID();
+  const normalized: VehicleProfile = {
+    ...EMPTY_VEHICLE,
+    ...vehicle,
+    id: normalizedId,
+  };
+  const idx = list.findIndex((v) => v.id === normalizedId);
+  if (idx >= 0) {
+    list[idx] = normalized;
+  } else {
+    list.unshift(normalized);
+  }
+  saveGarageVehicles(list);
+  if (setActive || !loadActiveVehicleId() || list.length === 1) {
+    saveActiveVehicleId(normalizedId);
+  }
+  return list;
+}
+
+export function deleteGarageVehicle(vehicleId: string): VehicleProfile[] {
+  const remaining = loadGarageVehicles().filter((v) => v.id !== vehicleId);
+  saveGarageVehicles(remaining);
+  const curActive = loadActiveVehicleId();
+  if (curActive === vehicleId || !remaining.some((v) => v.id === curActive)) {
+    saveActiveVehicleId(remaining[0]?.id ?? null);
+  }
+  return remaining;
+}
+
+export function selectActiveGarageVehicle(vehicleId: string): void {
+  const list = loadGarageVehicles();
+  if (!list.some((v) => v.id === vehicleId)) return;
+  saveActiveVehicleId(vehicleId);
+}
+
+export function loadDefaultVehicle(): VehicleProfile {
+  return getActiveVehicle();
+}
+
+export function saveDefaultVehicle(vehicle: VehicleProfile): void {
+  upsertGarageVehicle(vehicle, true);
 }
 
 export function loadSelectedModel(): GeminiModelId {

@@ -69,6 +69,7 @@ import com.sonocar.app.model.CaptureContext
 import com.sonocar.app.model.DiagnosticSession
 import com.sonocar.app.model.DrivingCondition
 import com.sonocar.app.model.RecordingZone
+import com.sonocar.app.model.VehicleKnowledgeRegistry
 import com.sonocar.app.model.VehicleProfile
 import com.sonocar.app.ui.components.CyanGradientButton
 import com.sonocar.app.ui.components.GlassCard
@@ -105,15 +106,22 @@ private sealed interface AudioPreviewState {
 fun ContextSetupScreen(
     session: DiagnosticSession,
     hasApiKey: Boolean,
+    garageVehicles: List<VehicleProfile>,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenGarage: () -> Unit,
     onStartAnalysis: (vehicle: VehicleProfile, context: CaptureContext, useAi: Boolean) -> Unit
 ) {
+    var selectedVehicleId by remember(session.id) { mutableStateOf(session.vehicle.id) }
     var year by remember(session.id) { mutableStateOf(session.vehicle.year) }
     var make by remember(session.id) { mutableStateOf(session.vehicle.make) }
     var model by remember(session.id) { mutableStateOf(session.vehicle.model) }
+    var trim by remember(session.id) { mutableStateOf(session.vehicle.trim) }
     var engine by remember(session.id) { mutableStateOf(session.vehicle.engine) }
     var mileage by remember(session.id) { mutableStateOf(session.vehicle.mileage) }
+    var vin by remember(session.id) { mutableStateOf(session.vehicle.vin) }
+    var workshopLibraryKey by remember(session.id) { mutableStateOf(session.vehicle.workshopLibraryKey) }
+    var vehicleNotes by remember(session.id) { mutableStateOf(session.vehicle.notes) }
 
     var selectedZone by remember(session.id) { mutableStateOf(session.context.zone) }
     var selectedConditions by remember(session.id) { mutableStateOf(session.context.conditions.toSet()) }
@@ -548,7 +556,113 @@ fun ContextSetupScreen(
             }
 
             GlassCard {
-                SectionEyebrow("VEHICLE DETAILS")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SectionEyebrow("VEHICLE DETAILS")
+                    Text(
+                        text = "Manage Garage",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CyanPrimary,
+                        modifier = Modifier.clickable { onOpenGarage() }
+                    )
+                }
+                if (garageVehicles.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        garageVehicles.forEach { gv ->
+                            val selected = selectedVehicleId == gv.id &&
+                                year == gv.year && make == gv.make && model == gv.model
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    selectedVehicleId = gv.id
+                                    year = gv.year
+                                    make = gv.make
+                                    model = gv.model
+                                    trim = gv.trim
+                                    engine = gv.engine
+                                    mileage = gv.mileage
+                                    vin = gv.vin
+                                    workshopLibraryKey = gv.workshopLibraryKey
+                                    vehicleNotes = gv.notes
+                                },
+                                label = { Text(gv.displayName()) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = CyanPrimary.copy(alpha = 0.18f),
+                                    selectedLabelColor = CyanPrimary,
+                                    containerColor = GlassSurfaceElevated.copy(alpha = 0.55f),
+                                    labelColor = TextSecondary
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = HairlineBorder,
+                                    selectedBorderColor = CyanPrimary.copy(alpha = 0.6f)
+                                )
+                            )
+                        }
+                    }
+                }
+                val previewVehicle = VehicleProfile(
+                    id = selectedVehicleId,
+                    year = year,
+                    make = make,
+                    model = model,
+                    trim = trim,
+                    engine = engine,
+                    mileage = mileage,
+                    vin = vin,
+                    workshopLibraryKey = workshopLibraryKey,
+                    notes = vehicleNotes
+                )
+                val matchedDossier = VehicleKnowledgeRegistry.match(previewVehicle)
+                if (matchedDossier != null || workshopLibraryKey.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        matchedDossier?.let { d ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(CyanPrimary.copy(alpha = 0.12f))
+                                    .border(1.dp, CyanPrimary.copy(alpha = 0.4f), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "${d.chassisCode} Diagnostic Profile Active",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = CyanPrimary
+                                )
+                            }
+                        }
+                        if (workshopLibraryKey.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(ElectricBlue.copy(alpha = 0.12f))
+                                    .border(1.dp, ElectricBlue.copy(alpha = 0.4f), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "Workshop: $workshopLibraryKey",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ElectricBlue
+                                )
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -603,7 +717,18 @@ fun ContextSetupScreen(
                 }
             }
 
-            val vehicle = VehicleProfile(year, make, model, engine, mileage)
+            val vehicle = VehicleProfile(
+                id = selectedVehicleId,
+                year = year,
+                make = make,
+                model = model,
+                trim = trim,
+                engine = engine,
+                mileage = mileage,
+                vin = vin,
+                workshopLibraryKey = workshopLibraryKey,
+                notes = vehicleNotes
+            )
             val captureContext = CaptureContext(
                 zone = selectedZone,
                 conditions = selectedConditions.toList(),

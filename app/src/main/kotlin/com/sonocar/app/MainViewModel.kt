@@ -14,8 +14,16 @@ import com.sonocar.app.model.CaptureContext
 import com.sonocar.app.model.ChatMessage
 import com.sonocar.app.model.DiagnosticSession
 import com.sonocar.app.model.RecordingZone
+import com.sonocar.app.model.VehicleKnowledgeRegistry
 import com.sonocar.app.model.VehicleProfile
+import com.sonocar.app.network.DecodedVinResult
 import com.sonocar.app.network.GeminiDiagnosticClient
+import com.sonocar.app.network.NhtsaClient
+import com.sonocar.app.network.VehicleRecall
+import com.sonocar.app.network.WorkshopClient
+import com.sonocar.app.network.WorkshopKeysResult
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -50,6 +58,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsRepo = SettingsRepository(application)
     private val sessionRepo = SessionRepository(application)
     private val geminiClient = GeminiDiagnosticClient()
+    private val nhtsaClient = NhtsaClient()
+    private val workshopClient = WorkshopClient()
 
     private val _sessions = MutableStateFlow(sessionRepo.loadSessions())
     val sessions: StateFlow<List<DiagnosticSession>> = _sessions.asStateFlow()
@@ -60,7 +70,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedModel = MutableStateFlow(settingsRepo.getSelectedModel())
     val selectedModel: StateFlow<String> = _selectedModel.asStateFlow()
 
-    private val _defaultVehicle = MutableStateFlow(settingsRepo.getDefaultVehicle())
+    private val _garageVehicles = MutableStateFlow(settingsRepo.getGarageVehicles())
+    val garageVehicles: StateFlow<List<VehicleProfile>> = _garageVehicles.asStateFlow()
+
+    private val _activeVehicleId = MutableStateFlow(
+        settingsRepo.getActiveVehicleId() ?: _garageVehicles.value.firstOrNull()?.id
+    )
+    val activeVehicleId: StateFlow<String?> = _activeVehicleId.asStateFlow()
+
+    private val _defaultVehicle = MutableStateFlow(settingsRepo.getActiveVehicle())
     val defaultVehicle: StateFlow<VehicleProfile> = _defaultVehicle.asStateFlow()
 
     private val _analysisState = MutableStateFlow<AnalysisProgressState>(AnalysisProgressState.Idle)
@@ -108,7 +126,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             id = sessionId,
             createdAtMs = System.currentTimeMillis(),
             videoFilePath = videoFile.absolutePath,
-            vehicle = settingsRepo.getDefaultVehicle(),
+            vehicle = settingsRepo.getActiveVehicle(),
             context = CaptureContext(zone = zone)
         )
         _sessions.value = sessionRepo.upsertSession(session)
@@ -131,7 +149,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 createdAtMs = System.currentTimeMillis(),
                 videoFilePath = file.absolutePath,
                 thumbnailPath = thumb,
-                vehicle = settingsRepo.getDefaultVehicle(),
+                vehicle = settingsRepo.getActiveVehicle(),
                 context = CaptureContext(zone = RecordingZone.ENGINE_BAY)
             )
             _sessions.value = sessionRepo.upsertSession(session)
@@ -149,10 +167,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val baseSession = existing.copy(vehicle = vehicle, context = context)
         _sessions.value = sessionRepo.upsertSession(baseSession)
 
-        // If the user hasn't saved a default vehicle yet, remember this one for convenience
-        if (_defaultVehicle.value.displayName() == "Unspecified Vehicle" && vehicle.displayName() != "Unspecified Vehicle") {
-            settingsRepo.saveDefaultVehicle(vehicle)
-            _defaultVehicle.value = vehicle
+        // If the garage is empty and user typed vehicle details on Context screen, save it to Garage
+        if (_garageVehicles.value.isEmpty() && vehicle.displayName() != "Unspecified Vehicle") {
+            upsertGarageVehicle(vehicle, setActive = true)
         }
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -248,11 +265,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val model = settingsRepo.getSelectedModel()
+                val dossier = VehicleKnowledgeRegistry.match(vehicle)
+                val workshopKey = vehicle.workshopLibraryKey.trim()
+                val workshopQuery = listOf(
+                    context.zone.label,
+                    context.conditions.joinToString(", ") { it.label },
+                    telemetry.acousticCharacter,
+                    "${telemetry.dominantFrequencyHz.toInt()} Hz",
+                    context.notes
+                ).filter { it.isNotBlank() }.joinToString(" ")
+
                 _analysisState.value = AnalysisProgressState.Running(
                     sessionId = sessionId,
                     stepIndex = 4,
-                    message = "Analyzing audio & video frames with $model..."
+                    message = "Fetching vehicle-specific data & diagnosing with $model..."
                 )
+
+                val (recalls, workshopSnippets) = coroutineScope {
+                    val recallsDeferred = async {
+                        nhtsaClient.fetchRecalls(
+                            vin = vehicle.vin,
+                            make = vehicle.make,
+                            model = vehicle.model,
+                            year = vehicle.year
+                        )
+                    }
+                    val workshopDeferred = async {
+                        if (workshopKey.isNotEmpty()) {
+                            workshopClient.searchChunks(workshopKey, workshopQuery, 6)
+                        } else emptyList()
+                    }
+                    recallsDeferred.await() to workshopDeferred.await()
+                }
 
                 val result = geminiClient.diagnose(
                     uploadedFile = uploaded,
@@ -261,7 +305,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     telemetry = telemetry,
                     apiKey = apiKey,
                     model = model,
-                    filteredAudioFile = uploadedFilteredAudio
+                    filteredAudioFile = uploadedFilteredAudio,
+                    dossier = dossier,
+                    recalls = recalls,
+                    workshopSnippets = workshopSnippets
                 )
 
                 val finalSession = (getSession(sessionId) ?: withTelemetry).copy(
@@ -331,11 +378,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val model = session.modelUsed ?: settingsRepo.getSelectedModel()
+                val wKey = session.vehicle.workshopLibraryKey.trim()
+                val snippets = if (wKey.isNotEmpty()) {
+                    workshopClient.searchChunks(wKey, trimmed, 5)
+                } else emptyList()
                 val res = geminiClient.askFollowUp(
                     previousInteractionId = interactionId,
                     question = trimmed,
                     apiKey = apiKey,
-                    model = model
+                    model = model,
+                    workshopLibraryKey = wKey,
+                    workshopSnippets = snippets
                 )
                 val modelMsg = ChatMessage(
                     id = UUID.randomUUID().toString(),
@@ -362,19 +415,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _sessions.value = sessionRepo.deleteSession(sessionId)
     }
 
+    fun upsertGarageVehicle(vehicle: VehicleProfile, setActive: Boolean = true) {
+        val current = _garageVehicles.value.toMutableList()
+        val normalizedId = vehicle.id.ifBlank { UUID.randomUUID().toString() }
+        val updatedVehicle = vehicle.copy(id = normalizedId)
+        val idx = current.indexOfFirst { it.id == normalizedId }
+        if (idx >= 0) {
+            current[idx] = updatedVehicle
+        } else {
+            current.add(0, updatedVehicle)
+        }
+        settingsRepo.saveGarageVehicles(current)
+        _garageVehicles.value = current
+        if (setActive || _activeVehicleId.value == null || current.size == 1) {
+            settingsRepo.saveActiveVehicleId(normalizedId)
+            _activeVehicleId.value = normalizedId
+        }
+        _defaultVehicle.value = settingsRepo.getActiveVehicle()
+    }
+
+    fun deleteGarageVehicle(vehicleId: String) {
+        val remaining = _garageVehicles.value.filterNot { it.id == vehicleId }
+        settingsRepo.saveGarageVehicles(remaining)
+        _garageVehicles.value = remaining
+        val currentActive = _activeVehicleId.value
+        val nextActive = if (currentActive == vehicleId || remaining.none { it.id == currentActive }) {
+            remaining.firstOrNull()?.id
+        } else {
+            currentActive
+        }
+        settingsRepo.saveActiveVehicleId(nextActive)
+        _activeVehicleId.value = nextActive
+        _defaultVehicle.value = settingsRepo.getActiveVehicle()
+    }
+
+    fun selectActiveVehicle(vehicleId: String) {
+        if (_garageVehicles.value.none { it.id == vehicleId }) return
+        settingsRepo.saveActiveVehicleId(vehicleId)
+        _activeVehicleId.value = vehicleId
+        _defaultVehicle.value = settingsRepo.getActiveVehicle()
+    }
+
+    suspend fun decodeVin(vin: String): Result<DecodedVinResult> = nhtsaClient.decodeVin(vin)
+
+    suspend fun fetchRecalls(vehicle: VehicleProfile): List<VehicleRecall> =
+        nhtsaClient.fetchRecalls(
+            vin = vehicle.vin,
+            make = vehicle.make,
+            model = vehicle.model,
+            year = vehicle.year
+        )
+
+    suspend fun fetchWorkshopKeys(): WorkshopKeysResult = workshopClient.listLibraryKeys()
+
     fun saveSettings(
         apiKey: String,
         model: String,
-        defaultVehicle: VehicleProfile,
         verifyKey: Boolean
     ) {
         settingsRepo.saveApiKey(apiKey)
         settingsRepo.saveSelectedModel(model)
-        settingsRepo.saveDefaultVehicle(defaultVehicle)
 
         _hasApiKey.value = settingsRepo.hasApiKey()
         _selectedModel.value = model
-        _defaultVehicle.value = defaultVehicle
 
         if (!verifyKey) {
             _keyTestState.value = KeyTestState.Idle

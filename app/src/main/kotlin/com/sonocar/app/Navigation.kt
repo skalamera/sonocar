@@ -9,6 +9,7 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.sonocar.app.ui.screens.CaptureScreen
 import com.sonocar.app.ui.screens.ContextSetupScreen
+import com.sonocar.app.ui.screens.GarageScreen
 import com.sonocar.app.ui.screens.HomeScreen
 import com.sonocar.app.ui.screens.LandingRevealScreen
 import com.sonocar.app.ui.screens.ReportScreen
@@ -24,6 +25,8 @@ fun MainNavigation(
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
     val hasApiKey by viewModel.hasApiKey.collectAsStateWithLifecycle()
     val selectedModel by viewModel.selectedModel.collectAsStateWithLifecycle()
+    val garageVehicles by viewModel.garageVehicles.collectAsStateWithLifecycle()
+    val activeVehicleId by viewModel.activeVehicleId.collectAsStateWithLifecycle()
     val defaultVehicle by viewModel.defaultVehicle.collectAsStateWithLifecycle()
     val analysisState by viewModel.analysisState.collectAsStateWithLifecycle()
     val chatBusySessionId by viewModel.chatBusySessionId.collectAsStateWithLifecycle()
@@ -51,6 +54,7 @@ fun MainNavigation(
                     sessions = sessions,
                     hasApiKey = hasApiKey,
                     defaultVehicle = defaultVehicle,
+                    garageCount = garageVehicles.size,
                     onRecordClick = { backStack.add(CaptureRoute) },
                     onImportVideo = { uri -> viewModel.importVideoUri(uri) },
                     onImportedReady = { sessionId -> backStack.add(ContextRoute(sessionId)) },
@@ -62,7 +66,22 @@ fun MainNavigation(
                         }
                     },
                     onDeleteSession = { sessionId -> viewModel.deleteSession(sessionId) },
+                    onGarageClick = { backStack.add(GarageRoute) },
                     onSettingsClick = { backStack.add(SettingsRoute) }
+                )
+            }
+
+            entry<GarageRoute> {
+                GarageScreen(
+                    vehicles = garageVehicles,
+                    activeVehicleId = activeVehicleId,
+                    onBack = { backStack.removeLastOrNull() },
+                    onSelectActive = { id -> viewModel.selectActiveVehicle(id) },
+                    onSaveVehicle = { vehicle, setActive -> viewModel.upsertGarageVehicle(vehicle, setActive) },
+                    onDeleteVehicle = { id -> viewModel.deleteGarageVehicle(id) },
+                    onDecodeVin = { vin -> viewModel.decodeVin(vin) },
+                    onFetchRecalls = { vehicle -> viewModel.fetchRecalls(vehicle) },
+                    onFetchWorkshopKeys = { viewModel.fetchWorkshopKeys() }
                 )
             }
 
@@ -91,8 +110,10 @@ fun MainNavigation(
                     ContextSetupScreen(
                         session = session,
                         hasApiKey = hasApiKey,
+                        garageVehicles = garageVehicles,
                         onBack = { backStack.removeLastOrNull() },
                         onOpenSettings = { backStack.add(SettingsRoute) },
+                        onOpenGarage = { backStack.add(GarageRoute) },
                         onStartAnalysis = { vehicle, captureContext, useAi ->
                             viewModel.startDiagnosis(
                                 sessionId = session.id,
@@ -134,12 +155,11 @@ fun MainNavigation(
                 SettingsScreen(
                     initialApiKey = viewModel.getCurrentApiKey(),
                     initialModel = selectedModel,
-                    initialVehicle = defaultVehicle,
                     keyTestState = keyTestState,
                     onBack = { backStack.removeLastOrNull() },
                     onReplayIntro = { backStack.add(LandingRoute) },
-                    onSaveSettings = { apiKey, model, vehicle, verifyKey ->
-                        viewModel.saveSettings(apiKey, model, vehicle, verifyKey)
+                    onSaveSettings = { apiKey, model, verifyKey ->
+                        viewModel.saveSettings(apiKey, model, verifyKey)
                     },
                     onResetKeyTest = { viewModel.resetKeyTestState() }
                 )

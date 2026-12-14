@@ -52,21 +52,25 @@ export function HomeView({
   sessions,
   aiConfigured,
   defaultVehicle,
+  garageCount,
   isImporting,
   onSelectVideoFile,
   onOpenLiveCamera,
   onOpenSession,
   onDeleteSession,
+  onOpenGarage,
   onOpenSettings,
 }: {
   sessions: DiagnosticSession[];
   aiConfigured: boolean;
   defaultVehicle: VehicleProfile;
+  garageCount: number;
   isImporting: boolean;
   onSelectVideoFile: (file: File, zone?: RecordingZone) => void;
   onOpenLiveCamera: () => void;
   onOpenSession: (session: DiagnosticSession) => void;
   onDeleteSession: (sessionId: string) => void;
+  onOpenGarage: () => void;
   onOpenSettings: () => void;
 }) {
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -129,6 +133,15 @@ export function HomeView({
                 }`}
               />
               {aiConfigured ? "AI Ready" : "Acoustic Only"}
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenGarage}
+              aria-label="My Garage"
+              className="flex h-9 w-9 items-center justify-center rounded-full border border-[#1E2B3E] bg-[#151E2E]/80 text-[#00E5FF] hover:border-[#00E5FF]/40"
+            >
+              <Car className="h-4 w-4" />
             </button>
 
             <button
@@ -266,7 +279,7 @@ export function HomeView({
         {/* Garage vehicle strip */}
         <button
           type="button"
-          onClick={onOpenSettings}
+          onClick={onOpenGarage}
           className="glass-card mt-3.5 flex w-full items-center gap-3 rounded-2xl p-3.5 text-left transition hover:border-[#00E5FF]/35"
         >
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#00E5FF]/25 bg-[#00E5FF]/10">
@@ -274,7 +287,9 @@ export function HomeView({
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-[10px] font-bold tracking-[0.1em] text-[#64748B]">
-              GARAGE PROFILE
+              {garageCount > 0
+                ? `MY GARAGE · ${garageCount} ${garageCount === 1 ? "VEHICLE" : "VEHICLES"}`
+                : "MY GARAGE · ADD VEHICLES"}
             </p>
             <p className="truncate text-sm font-semibold text-[#F8FAFC]">
               {formatVehicleSummaryLine(defaultVehicle)}

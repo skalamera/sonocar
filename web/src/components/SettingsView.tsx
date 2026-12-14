@@ -2,34 +2,27 @@
 
 import { useState } from "react";
 import { ArrowLeft, Check, CheckCircle2, Cloud, PlayCircle } from "lucide-react";
-import type { GeminiModelId, VehicleProfile } from "@/lib/models";
+import type { GeminiModelId } from "@/lib/models";
 
 export function SettingsView({
   aiConfigured,
   initialModel,
-  initialVehicle,
   onBack,
   onReplayIntro,
   onSave,
 }: {
   aiConfigured: boolean;
   initialModel: GeminiModelId;
-  initialVehicle: VehicleProfile;
   onBack: () => void;
   onReplayIntro: () => void;
-  onSave: (model: GeminiModelId, vehicle: VehicleProfile) => void;
+  onSave: (model: GeminiModelId) => void;
 }) {
   const [selectedModel, setSelectedModel] =
     useState<GeminiModelId>(initialModel);
-  const [year, setYear] = useState(initialVehicle.year);
-  const [make, setMake] = useState(initialVehicle.make);
-  const [modelName, setModelName] = useState(initialVehicle.model);
-  const [engine, setEngine] = useState(initialVehicle.engine);
-  const [mileage, setMileage] = useState(initialVehicle.mileage);
   const [saved, setSaved] = useState(false);
 
   const handleSave = () => {
-    onSave(selectedModel, { year, make, model: modelName, engine, mileage });
+    onSave(selectedModel);
     setSaved(true);
     window.setTimeout(() => setSaved(false), 2200);
   };
@@ -156,64 +149,6 @@ export function SettingsView({
                   </p>
                 </div>
               </label>
-            </div>
-          </section>
-
-          {/* Default vehicle profile */}
-          <section className="glass-card rounded-2xl p-4">
-            <div className="flex items-center gap-2">
-              <span className="h-3 w-[3px] rounded-full bg-[#00E5FF]" />
-              <span className="text-[10.5px] font-bold tracking-[0.1em] text-[#94A3B8]">
-                DEFAULT VEHICLE PROFILE
-              </span>
-            </div>
-            <p className="mt-1.5 text-xs text-[#94A3B8]">
-              Saved locally in your browser and pre-filled for new clips.
-            </p>
-
-            <div className="mt-3 grid grid-cols-3 gap-2.5">
-              <input
-                type="text"
-                value={year}
-                onChange={(e) => setYear(e.target.value)}
-                placeholder="Year"
-                aria-label="Default year"
-                className="rounded-xl border border-[#1E2B3E] bg-[#151E2E]/70 px-3 py-2.5 text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#00E5FF] focus:outline-none"
-              />
-              <input
-                type="text"
-                value={make}
-                onChange={(e) => setMake(e.target.value)}
-                placeholder="Make"
-                aria-label="Default make"
-                className="col-span-2 rounded-xl border border-[#1E2B3E] bg-[#151E2E]/70 px-3 py-2.5 text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#00E5FF] focus:outline-none"
-              />
-            </div>
-            <input
-              type="text"
-              value={modelName}
-              onChange={(e) => setModelName(e.target.value)}
-              placeholder="Model"
-              aria-label="Default model"
-              className="mt-2.5 w-full rounded-xl border border-[#1E2B3E] bg-[#151E2E]/70 px-3 py-2.5 text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#00E5FF] focus:outline-none"
-            />
-            <div className="mt-2.5 grid grid-cols-5 gap-2.5">
-              <input
-                type="text"
-                value={engine}
-                onChange={(e) => setEngine(e.target.value)}
-                placeholder="Engine"
-                aria-label="Default engine"
-                className="col-span-3 rounded-xl border border-[#1E2B3E] bg-[#151E2E]/70 px-3 py-2.5 text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#00E5FF] focus:outline-none"
-              />
-              <input
-                type="text"
-                value={mileage}
-                onChange={(e) => setMileage(e.target.value)}
-                placeholder="Mileage"
-                aria-label="Default mileage"
-                className="col-span-2 rounded-xl border border-[#1E2B3E] bg-[#151E2E]/70 px-3 py-2.5 text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#00E5FF] focus:outline-none"
-              />
             </div>
           </section>
 

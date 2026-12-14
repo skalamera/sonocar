@@ -12,6 +12,12 @@ import {
   parseDiagnosticReport,
   parseInteractionResponse,
 } from "@/lib/server/geminiParser";
+import {
+  formatDossierForPrompt,
+  matchVehicleDossier,
+} from "@/lib/vehicleKnowledge";
+import { fetchRecallsForVehicle } from "@/lib/server/nhtsa";
+import { searchWorkshopLibraryChunks } from "@/lib/server/workshopLibrary";
 
 const BASE_URL = "https://generativelanguage.googleapis.com";
 
@@ -254,10 +260,64 @@ export async function diagnoseVideo(params: {
     ? `\n- Microphone Warning: Heavy wind buffeting / clipping was detected in the raw recording; be candid about intervals where mechanical audio may be masked.`
     : "";
 
+  const dossier = matchVehicleDossier(params.vehicle);
+  const workshopKey = params.vehicle.workshopLibraryKey?.trim() || "";
+  const workshopQuery = [
+    zoneLabel,
+    conditionsText,
+    params.telemetry.acousticCharacter,
+    `${Math.round(params.telemetry.dominantFrequencyHz)} Hz`,
+    params.context.notes.trim(),
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const [recallsSettled, workshopSettled] = await Promise.allSettled([
+    fetchRecallsForVehicle({
+      vin: params.vehicle.vin,
+      make: params.vehicle.make,
+      model: params.vehicle.model,
+      year: params.vehicle.year,
+    }),
+    workshopKey
+      ? searchWorkshopLibraryChunks(workshopKey, workshopQuery, 6)
+      : Promise.resolve({ configured: false, snippets: [] }),
+  ]);
+
+  const recalls =
+    recallsSettled.status === "fulfilled" ? recallsSettled.value.slice(0, 6) : [];
+  const workshopSnippets =
+    workshopSettled.status === "fulfilled" ? workshopSettled.value.snippets : [];
+
+  const modelKnowledgeBlock = dossier
+    ? `\n\n${formatDossierForPrompt(dossier)}`
+    : "";
+  const recallsBlock =
+    recalls.length > 0
+      ? `\n\nOFFICIAL NHTSA RECALLS ON FILE FOR THIS VEHICLE:\n${recalls
+          .map(
+            (r) =>
+              `- [${r.campaignNumber}] ${r.component}: ${r.summary.slice(0, 260)}`
+          )
+          .join("\n")}`
+      : "";
+  const workshopBlock =
+    workshopSnippets.length > 0
+      ? `\n\nINDEXED WORKSHOP MANUAL EXCERPTS ("${workshopKey}"):\n${workshopSnippets
+          .map(
+            (s) =>
+              `- [Source: ${s.source_path} #${s.chunk_index}] ${s.content.slice(0, 480)}`
+          )
+          .join("\n")}`
+      : "";
+  const vehicleNotesLine = params.vehicle.notes?.trim()
+    ? `\n- Vehicle History / Mod Notes: ${params.vehicle.notes.trim()}`
+    : "";
+
   const prompt = `Analyze BOTH the video frames AND the audio track of this automotive recording to pinpoint the car noise and its likely root cause.
 
 VEHICLE CONTEXT:
-- Vehicle: ${formatVehicleSummaryLine(params.vehicle)}
+- Vehicle: ${formatVehicleSummaryLine(params.vehicle)}${vehicleNotesLine}
 - Camera / Mic Placement: ${zoneLabel}
 - Driving Conditions: ${conditionsText}
 - Owner Notes: ${params.context.notes.trim() || "None provided"}
@@ -271,7 +331,7 @@ ON-DEVICE MEASURED ACOUSTIC TELEMETRY (use as quantitative evidence alongside wh
 - Energy Distribution: Low (20-250 Hz) ${Math.round(params.telemetry.lowBandRatio * 100)}%, Mid (250-2000 Hz) ${Math.round(params.telemetry.midBandRatio * 100)}%, High (2-10 kHz) ${Math.round(params.telemetry.highBandRatio * 100)}%
 - Temporal Cadence: ${cadenceText}
 - Acoustic Character: ${params.telemetry.acousticCharacter}
-- Notable Peak Timestamps: ${peakEventsText}${preProcessNote}${clippingNote}
+- Notable Peak Timestamps: ${peakEventsText}${preProcessNote}${clippingNote}${modelKnowledgeBlock}${recallsBlock}${workshopBlock}
 
 INSTRUCTIONS:
 1. Listen closely to the audio track: identify pitch, tonal vs broadband vs metallic impulse character, cadence, and whether the sound changes with RPM, camera movement, or steering/braking.
@@ -337,10 +397,26 @@ INSTRUCTIONS:
 export async function askFollowUp(params: {
   previousInteractionId: string;
   question: string;
+  workshopLibraryKey?: string | null;
   model?: string | null;
 }): Promise<{ interactionId: string; replyText: string }> {
   const apiKey = requireApiKey();
   const model = sanitizeModel(params.model);
+
+  const key = params.workshopLibraryKey?.trim() || "";
+  let enrichedQuestion = params.question.trim();
+  if (key) {
+    const rag = await searchWorkshopLibraryChunks(key, enrichedQuestion, 5);
+    if (rag.snippets.length > 0) {
+      const ctxLines = rag.snippets
+        .map(
+          (s) =>
+            `- [${s.source_path} #${s.chunk_index}] ${s.content.slice(0, 420)}`
+        )
+        .join("\n");
+      enrichedQuestion = `RELEVANT WORKSHOP MANUAL EXCERPTS ("${key}"):\n${ctxLines}\n\nOWNER FOLLOW-UP QUESTION:\n${enrichedQuestion}`;
+    }
+  }
 
   const res = await fetch(`${BASE_URL}/v1beta/interactions`, {
     method: "POST",
@@ -352,7 +428,7 @@ export async function askFollowUp(params: {
       model,
       previous_interaction_id: params.previousInteractionId,
       system_instruction: FOLLOW_UP_SYSTEM_INSTRUCTION,
-      input: params.question.trim(),
+      input: enrichedQuestion,
     }),
   });
 

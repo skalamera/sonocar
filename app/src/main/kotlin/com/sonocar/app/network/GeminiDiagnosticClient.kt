@@ -3,6 +3,8 @@ package com.sonocar.app.network
 import com.sonocar.app.model.AcousticTelemetry
 import com.sonocar.app.model.CaptureContext
 import com.sonocar.app.model.DiagnosticReport
+import com.sonocar.app.model.VehicleDossier
+import com.sonocar.app.model.VehicleKnowledgeRegistry
 import com.sonocar.app.model.VehicleProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -174,10 +176,21 @@ class GeminiDiagnosticClient {
         telemetry: AcousticTelemetry,
         apiKey: String,
         model: String,
-        filteredAudioFile: UploadedGeminiFile? = null
+        filteredAudioFile: UploadedGeminiFile? = null,
+        dossier: VehicleDossier? = null,
+        recalls: List<VehicleRecall> = emptyList(),
+        workshopSnippets: List<WorkshopSnippet> = emptyList()
     ): DiagnosisResult = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
-        val prompt = buildDiagnosisPrompt(vehicle, context, telemetry, hasFilteredAudio = filteredAudioFile != null)
+        val prompt = buildDiagnosisPrompt(
+            vehicle = vehicle,
+            context = context,
+            telemetry = telemetry,
+            hasFilteredAudio = filteredAudioFile != null,
+            dossier = dossier,
+            recalls = recalls,
+            workshopSnippets = workshopSnippets
+        )
 
         val requestPayload = buildJsonObject {
             put("model", model)
@@ -230,14 +243,25 @@ class GeminiDiagnosticClient {
         previousInteractionId: String,
         question: String,
         apiKey: String,
-        model: String
+        model: String,
+        workshopLibraryKey: String = "",
+        workshopSnippets: List<WorkshopSnippet> = emptyList()
     ): FollowUpResult = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
+        val trimmedQ = question.trim()
+        val finalInput = if (workshopSnippets.isNotEmpty()) {
+            val excerpts = workshopSnippets.joinToString("\n") { s ->
+                "- [${s.sourcePath} #${s.chunkIndex}] ${s.content.take(420)}"
+            }
+            "RELEVANT WORKSHOP MANUAL EXCERPTS (\"${workshopLibraryKey.trim()}\"):\n$excerpts\n\nOWNER FOLLOW-UP QUESTION:\n$trimmedQ"
+        } else {
+            trimmedQ
+        }
         val requestPayload = buildJsonObject {
             put("model", model)
             put("previous_interaction_id", previousInteractionId)
             put("system_instruction", FOLLOW_UP_SYSTEM_INSTRUCTION)
-            put("input", question.trim())
+            put("input", finalInput)
         }.toString()
 
         val req = Request.Builder()
@@ -265,7 +289,10 @@ class GeminiDiagnosticClient {
         vehicle: VehicleProfile,
         context: CaptureContext,
         telemetry: AcousticTelemetry,
-        hasFilteredAudio: Boolean = false
+        hasFilteredAudio: Boolean = false,
+        dossier: VehicleDossier? = null,
+        recalls: List<VehicleRecall> = emptyList(),
+        workshopSnippets: List<WorkshopSnippet> = emptyList()
     ): String {
         val conditionsText = if (context.conditions.isEmpty()) {
             "Not specified"
@@ -284,12 +311,28 @@ class GeminiDiagnosticClient {
         } else {
             "Non-periodic / continuous"
         }
+        val dossierBlock = dossier?.let { "\n\n${VehicleKnowledgeRegistry.formatForPrompt(it)}" } ?: ""
+        val recallsBlock = if (recalls.isNotEmpty()) {
+            val lines = recalls.take(6).joinToString("\n") { r ->
+                "- [${r.campaignNumber}] ${r.component}: ${r.summary.take(260)}"
+            }
+            "\n\nOFFICIAL NHTSA RECALLS ON FILE FOR THIS VEHICLE:\n$lines"
+        } else ""
+        val workshopBlock = if (workshopSnippets.isNotEmpty()) {
+            val lines = workshopSnippets.joinToString("\n") { s ->
+                "- [Source: ${s.sourcePath} #${s.chunkIndex}] ${s.content.take(480)}"
+            }
+            "\n\nINDEXED WORKSHOP MANUAL EXCERPTS (\"${vehicle.workshopLibraryKey.trim()}\"):\n$lines"
+        } else ""
+        val vehicleNotesLine = vehicle.notes.trim().takeIf { it.isNotEmpty() }
+            ?.let { "\n            - Vehicle History / Mod Notes: $it" }
+            ?: ""
 
         return """
             Analyze BOTH the video frames AND the audio track of this automotive recording to pinpoint the car noise and its likely root cause.
 
             VEHICLE CONTEXT:
-            - Vehicle: ${vehicle.summaryLine()}
+            - Vehicle: ${vehicle.summaryLine()}$vehicleNotesLine
             - Camera / Mic Placement: ${context.zone.label}
             - Driving Conditions: $conditionsText
             - Owner Notes: ${context.notes.ifBlank { "None provided" }}
@@ -308,7 +351,7 @@ class GeminiDiagnosticClient {
                 "\n            AUDIO PRE-PROCESSING:\n            - A 4th-order 160 Hz high-pass + spectral road-floor noise reduction filter was applied to isolate mechanical sounds from wind and tire roar.\n            - An isolated filtered `audio/wav` track is attached alongside the video: inspect the video visually and prioritize the attached filtered audio track when diagnosing mechanical rattles, squeals, whines, ticks, or knocks (only cross-check the raw video audio if checking for deep sub-160 Hz drone/thuds)."
             } else ""}${if (telemetry.windClippingDetected) {
                 "\n            - Microphone Warning: Heavy wind buffeting / clipping was detected in the raw recording; be candid about intervals where mechanical audio may be masked."
-            } else ""}
+            } else ""}$dossierBlock$recallsBlock$workshopBlock
 
             INSTRUCTIONS:
             1. Listen closely to the audio track: identify pitch, tonal vs broadband vs metallic impulse character, cadence, and whether the sound changes with RPM, camera movement, or steering/braking.

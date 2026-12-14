@@ -8,6 +8,7 @@ import com.sonocar.app.model.VehicleProfile
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.security.KeyStore
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -62,13 +63,56 @@ class SettingsRepository(context: Context) {
         prefs.edit().putString(KEY_MODEL, model).apply()
     }
 
-    fun getDefaultVehicle(): VehicleProfile {
-        val raw = prefs.getString(KEY_DEFAULT_VEHICLE, null) ?: return VehicleProfile()
-        return runCatching { json.decodeFromString<VehicleProfile>(raw) }.getOrDefault(VehicleProfile())
+    fun getGarageVehicles(): List<VehicleProfile> {
+        val raw = prefs.getString(KEY_GARAGE_VEHICLES, null)
+        if (!raw.isNullOrBlank()) {
+            val parsed = runCatching { json.decodeFromString<List<VehicleProfile>>(raw) }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        // Migrate legacy single default vehicle if present
+        val legacyRaw = prefs.getString(KEY_DEFAULT_VEHICLE, null)
+        if (!legacyRaw.isNullOrBlank()) {
+            val legacy = runCatching { json.decodeFromString<VehicleProfile>(legacyRaw) }.getOrNull()
+            if (legacy != null && legacy.displayName() != "Unspecified Vehicle") {
+                val migrated = legacy.copy(id = legacy.id.ifBlank { UUID.randomUUID().toString() })
+                saveGarageVehicles(listOf(migrated))
+                saveActiveVehicleId(migrated.id)
+                return listOf(migrated)
+            }
+        }
+        return emptyList()
     }
 
+    fun saveGarageVehicles(vehicles: List<VehicleProfile>) {
+        prefs.edit().putString(KEY_GARAGE_VEHICLES, json.encodeToString(vehicles)).apply()
+    }
+
+    fun getActiveVehicleId(): String? = prefs.getString(KEY_ACTIVE_VEHICLE_ID, null)
+
+    fun saveActiveVehicleId(id: String?) {
+        prefs.edit().apply {
+            if (id.isNullOrBlank()) remove(KEY_ACTIVE_VEHICLE_ID)
+            else putString(KEY_ACTIVE_VEHICLE_ID, id)
+        }.apply()
+    }
+
+    fun getActiveVehicle(): VehicleProfile {
+        val list = getGarageVehicles()
+        if (list.isEmpty()) return VehicleProfile()
+        val activeId = getActiveVehicleId()
+        return list.firstOrNull { it.id == activeId } ?: list.first()
+    }
+
+    fun getDefaultVehicle(): VehicleProfile = getActiveVehicle()
+
     fun saveDefaultVehicle(vehicle: VehicleProfile) {
-        prefs.edit().putString(KEY_DEFAULT_VEHICLE, json.encodeToString(vehicle)).apply()
+        val existing = getGarageVehicles().toMutableList()
+        val targetId = vehicle.id.ifBlank { UUID.randomUUID().toString() }
+        val normalized = vehicle.copy(id = targetId)
+        val idx = existing.indexOfFirst { it.id == targetId }
+        if (idx >= 0) existing[idx] = normalized else existing.add(0, normalized)
+        saveGarageVehicles(existing)
+        saveActiveVehicleId(targetId)
     }
 
     fun getLastActiveMs(): Long = prefs.getLong(KEY_LAST_ACTIVE_MS, 0L)
@@ -130,6 +174,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_API_KEY_FALLBACK = "gemini_api_key_raw"
         private const val KEY_MODEL = "selected_model"
         private const val KEY_DEFAULT_VEHICLE = "default_vehicle"
+        private const val KEY_GARAGE_VEHICLES = "garage_vehicles_json"
+        private const val KEY_ACTIVE_VEHICLE_ID = "active_vehicle_id"
         private const val KEY_LAST_ACTIVE_MS = "last_active_ms"
         private const val INTRO_COOLDOWN_MS = 15L * 60L * 1000L
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"

@@ -104,11 +104,13 @@ fun HomeScreen(
     sessions: List<DiagnosticSession>,
     hasApiKey: Boolean,
     defaultVehicle: VehicleProfile,
+    garageCount: Int,
     onRecordClick: () -> Unit,
     onImportVideo: suspend (Uri) -> Result<DiagnosticSession>,
     onImportedReady: (String) -> Unit,
     onSessionClick: (DiagnosticSession) -> Unit,
     onDeleteSession: (String) -> Unit,
+    onGarageClick: () -> Unit,
     onSettingsClick: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -230,6 +232,22 @@ fun HomeScreen(
                         }
                         Spacer(Modifier.width(8.dp))
                         IconButton(
+                            onClick = onGarageClick,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(GlassSurfaceElevated.copy(alpha = 0.8f))
+                                .border(1.dp, HairlineBorder, CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DirectionsCar,
+                                contentDescription = "My Garage",
+                                tint = CyanPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        IconButton(
                             onClick = onSettingsClick,
                             modifier = Modifier
                                 .size(38.dp)
@@ -269,7 +287,8 @@ fun HomeScreen(
                 item {
                     VehicleStripCard(
                         vehicle = defaultVehicle,
-                        onClick = onSettingsClick
+                        garageCount = garageCount,
+                        onClick = onGarageClick
                     )
                 }
 
@@ -481,6 +500,7 @@ private fun FeaturePill(
 @Composable
 private fun VehicleStripCard(
     vehicle: VehicleProfile,
+    garageCount: Int,
     onClick: () -> Unit
 ) {
     GlassCard(
@@ -510,7 +530,7 @@ private fun VehicleStripCard(
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "GARAGE PROFILE",
+                    text = if (garageCount > 0) "MY GARAGE · $garageCount ${if (garageCount == 1) "VEHICLE" else "VEHICLES"}" else "MY GARAGE · ADD VEHICLES",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextMuted
                 )
@@ -526,7 +546,7 @@ private fun VehicleStripCard(
             }
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = "Edit Vehicle",
+                contentDescription = "Manage Garage",
                 tint = CyanPrimary
             )
         }

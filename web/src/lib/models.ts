@@ -1,21 +1,35 @@
 export interface VehicleProfile {
+  id?: string;
   year: string;
   make: string;
   model: string;
+  trim?: string;
   engine: string;
   mileage: string;
+  vin?: string;
+  workshopLibraryKey?: string;
+  notes?: string;
 }
 
 export const EMPTY_VEHICLE: VehicleProfile = {
+  id: "",
   year: "",
   make: "",
   model: "",
+  trim: "",
   engine: "",
   mileage: "",
+  vin: "",
+  workshopLibraryKey: "",
+  notes: "",
 };
 
 export function formatVehicleDisplayName(v: VehicleProfile): string {
-  const parts = [v.year, v.make, v.model].map((s) => s.trim()).filter(Boolean);
+  const parts = [v.year, v.make, v.model].map((s) => (s ?? "").trim()).filter(Boolean);
+  const trimClean = (v.trim ?? "").trim();
+  if (trimClean && !v.model.toLowerCase().includes(trimClean.toLowerCase())) {
+    parts.push(trimClean);
+  }
   return parts.length > 0 ? parts.join(" ") : "Unspecified Vehicle";
 }
 

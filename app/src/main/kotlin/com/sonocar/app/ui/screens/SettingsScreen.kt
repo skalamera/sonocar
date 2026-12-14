@@ -54,7 +54,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.sonocar.app.KeyTestState
 import com.sonocar.app.data.SettingsRepository
-import com.sonocar.app.model.VehicleProfile
 import com.sonocar.app.ui.components.CyanGradientButton
 import com.sonocar.app.ui.components.GlassCard
 import com.sonocar.app.ui.components.SectionEyebrow
@@ -74,21 +73,15 @@ import com.sonocar.app.ui.theme.VoidBlack
 fun SettingsScreen(
     initialApiKey: String,
     initialModel: String,
-    initialVehicle: VehicleProfile,
     keyTestState: KeyTestState,
     onBack: () -> Unit,
     onReplayIntro: () -> Unit,
-    onSaveSettings: (apiKey: String, model: String, vehicle: VehicleProfile, verifyKey: Boolean) -> Unit,
+    onSaveSettings: (apiKey: String, model: String, verifyKey: Boolean) -> Unit,
     onResetKeyTest: () -> Unit
 ) {
     var apiKey by remember { mutableStateOf(initialApiKey) }
     var showKey by remember { mutableStateOf(false) }
     var selectedModel by remember { mutableStateOf(initialModel) }
-    var year by remember { mutableStateOf(initialVehicle.year) }
-    var make by remember { mutableStateOf(initialVehicle.make) }
-    var modelName by remember { mutableStateOf(initialVehicle.model) }
-    var engine by remember { mutableStateOf(initialVehicle.engine) }
-    var mileage by remember { mutableStateOf(initialVehicle.mileage) }
     var savedToast by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -155,12 +148,7 @@ fun SettingsScreen(
                 OutlinedButton(
                     onClick = {
                         savedToast = false
-                        onSaveSettings(
-                            apiKey,
-                            selectedModel,
-                            VehicleProfile(year, make, modelName, engine, mileage),
-                            true
-                        )
+                        onSaveSettings(apiKey, selectedModel, true)
                     },
                     enabled = keyTestState !is KeyTestState.Testing,
                     modifier = Modifier
@@ -229,82 +217,11 @@ fun SettingsScreen(
                 )
             }
 
-            GlassCard {
-                SectionEyebrow("DEFAULT VEHICLE PROFILE")
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Pre-filled automatically whenever you record or import a clip.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
-                )
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = year,
-                        onValueChange = { year = it },
-                        modifier = Modifier.weight(0.35f),
-                        shape = RoundedCornerShape(14.dp),
-                        label = { Text("Year") },
-                        singleLine = true,
-                        colors = SleekTextFieldColors()
-                    )
-                    OutlinedTextField(
-                        value = make,
-                        onValueChange = { make = it },
-                        modifier = Modifier.weight(0.65f),
-                        shape = RoundedCornerShape(14.dp),
-                        label = { Text("Make") },
-                        placeholder = { Text("Mercedes-Benz") },
-                        singleLine = true,
-                        colors = SleekTextFieldColors()
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = modelName,
-                    onValueChange = { modelName = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    label = { Text("Model") },
-                    placeholder = { Text("CL 600") },
-                    singleLine = true,
-                    colors = SleekTextFieldColors()
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = engine,
-                        onValueChange = { engine = it },
-                        modifier = Modifier.weight(0.6f),
-                        shape = RoundedCornerShape(14.dp),
-                        label = { Text("Engine") },
-                        placeholder = { Text("5.5L V12") },
-                        singleLine = true,
-                        colors = SleekTextFieldColors()
-                    )
-                    OutlinedTextField(
-                        value = mileage,
-                        onValueChange = { mileage = it },
-                        modifier = Modifier.weight(0.4f),
-                        shape = RoundedCornerShape(14.dp),
-                        label = { Text("Mileage") },
-                        placeholder = { Text("133,000") },
-                        singleLine = true,
-                        colors = SleekTextFieldColors()
-                    )
-                }
-            }
-
             CyanGradientButton(
                 text = if (savedToast) "Settings Saved" else "Save Settings",
                 icon = if (savedToast) Icons.Rounded.Check else null,
                 onClick = {
-                    onSaveSettings(
-                        apiKey,
-                        selectedModel,
-                        VehicleProfile(year, make, modelName, engine, mileage),
-                        false
-                    )
+                    onSaveSettings(apiKey, selectedModel, false)
                     savedToast = true
                 }
             )
