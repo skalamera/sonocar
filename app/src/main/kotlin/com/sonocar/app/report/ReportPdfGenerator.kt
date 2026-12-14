@@ -220,15 +220,15 @@ object ReportPdfGenerator {
             canvas = null
         }
 
-        private fun ensureSpace(neededHeight: Float) {
-            if (y + neededHeight > BOTTOM_LIMIT_Y && y > TOP_START_Y + 4f) {
+        private fun ensureSpace(neededHeight: Float): Canvas {
+            if (canvas == null || (y + neededHeight > BOTTOM_LIMIT_Y && y > TOP_START_Y + 4f)) {
                 startNewPage()
             }
+            return canvas!!
         }
 
         private fun drawBrandHeader() {
-            val c = canvas ?: return
-            ensureSpace(46f)
+            val c = ensureSpace(46f)
 
             // Logo badge with waveform bars
             val badgeRect = RectF(MARGIN, y, MARGIN + 34f, y + 34f)
@@ -259,8 +259,8 @@ object ReportPdfGenerator {
         }
 
         private fun drawVehicleHeroCard() {
-            val c = canvas ?: return
-            val hasThumb = !session.thumbnailPath.isNullOrBlank() && File(session.thumbnailPath).exists()
+            val thumbPath = session.thumbnailPath
+            val hasThumb = !thumbPath.isNullOrBlank() && File(thumbPath).exists()
             val thumbSize = 68f
             val pad = 14f
             val leftOffset = if (hasThumb) thumbSize + 12f else 0f
@@ -300,14 +300,14 @@ object ReportPdfGenerator {
             val topSectionHeight = max(if (hasThumb) thumbSize else 0f, rightTextHeight)
             val totalHeight = pad + topSectionHeight + (notesLayout?.let { 10f + it.height } ?: 0f) + pad
 
-            ensureSpace(totalHeight)
+            val c = ensureSpace(totalHeight)
             val cardTop = y
             val cardRect = RectF(MARGIN, cardTop, MARGIN + CONTENT_WIDTH, cardTop + totalHeight)
             drawCardRect(c, cardRect, 14f, GLASS_SURFACE, Color.argb(120, 0, 229, 255))
 
-            if (hasThumb) {
+            if (hasThumb && thumbPath != null) {
                 val thumbRect = RectF(MARGIN + pad, cardTop + pad, MARGIN + pad + thumbSize, cardTop + pad + thumbSize)
-                drawBitmapRounded(c, session.thumbnailPath!!, thumbRect, 10f)
+                drawBitmapRounded(c, thumbPath, thumbRect, 10f)
             }
 
             var ty = cardTop + pad
@@ -327,7 +327,6 @@ object ReportPdfGenerator {
         }
 
         private fun drawUrgencyBanner(report: DiagnosticReport) {
-            val c = canvas ?: return
             val pad = 16f
             val uColor = urgencyColor(report.urgencyLevel)
             val innerW = CONTENT_WIDTH - pad * 2f
@@ -345,7 +344,7 @@ object ReportPdfGenerator {
             val totalH = pad + headerRowH + 10f + headlineLayout.height +
                 (verdictLayout?.let { 7f + it.height } ?: 0f) + pad
 
-            ensureSpace(totalH)
+            val c = ensureSpace(totalH)
             val cardTop = y
             val cardRect = RectF(MARGIN, cardTop, MARGIN + CONTENT_WIDTH, cardTop + totalH)
             val borderCol = Color.argb(145, Color.red(uColor), Color.green(uColor), Color.blue(uColor))
@@ -384,7 +383,6 @@ object ReportPdfGenerator {
         }
 
         private fun drawTimelineCard(report: DiagnosticReport) {
-            val c = canvas ?: return
             val pad = 14f
             val innerW = CONTENT_WIDTH - pad * 2f
             val rowLayouts = report.timelineMoments.take(8).map { m ->
@@ -396,7 +394,7 @@ object ReportPdfGenerator {
             }
 
             val totalH = pad + 18f + rowLayouts.sumOf { it.third.toDouble() + 8.0 }.toFloat() + pad - 4f
-            ensureSpace(totalH)
+            val c = ensureSpace(totalH)
 
             val cardTop = y
             val rect = RectF(MARGIN, cardTop, MARGIN + CONTENT_WIDTH, cardTop + totalH)
@@ -420,7 +418,6 @@ object ReportPdfGenerator {
         }
 
         private fun drawTelemetryCard(telemetry: AcousticTelemetry) {
-            val c = canvas ?: return
             val pad = 14f
             val innerW = CONTENT_WIDTH - pad * 2f
             val halfW = (innerW - 12f) / 2f
@@ -428,7 +425,7 @@ object ReportPdfGenerator {
             val tileH = 44f
             val totalH = pad + 20f + 16f + chartH + 22f + tileH + pad
 
-            ensureSpace(totalH)
+            val c = ensureSpace(totalH)
             val cardTop = y
             val rect = RectF(MARGIN, cardTop, MARGIN + CONTENT_WIDTH, cardTop + totalH)
             drawCardRect(c, rect, 14f, GLASS_SURFACE, HAIRLINE_BORDER)
@@ -543,7 +540,6 @@ object ReportPdfGenerator {
         }
 
         private fun drawProbableCauseCard(cause: ProbableCause) {
-            val c = canvas ?: return
             val pad = 14f
             val innerW = CONTENT_WIDTH - pad * 2f
             val pct = cause.likelihoodPercent.coerceIn(0, 100)
@@ -561,7 +557,7 @@ object ReportPdfGenerator {
             val totalH = pad + 14f + titleLayout.height + 10f + 5f + 10f + expLayout.height +
                 (if (evH > 0f) 10f + evH + 8f else 0f) + 12f + 26f + pad
 
-            ensureSpace(totalH)
+            val c = ensureSpace(totalH)
             val cardTop = y
             val rect = RectF(MARGIN, cardTop, MARGIN + CONTENT_WIDTH, cardTop + totalH)
             drawCardRect(c, rect, 14f, GLASS_SURFACE, HAIRLINE_BORDER)
@@ -630,7 +626,6 @@ object ReportPdfGenerator {
         }
 
         private fun drawAudioAnalysisCard(report: DiagnosticReport) {
-            val c = canvas ?: return
             val pad = 14f
             val innerW = CONTENT_WIDTH - pad * 2f
             val summaryLayout = makeLayout(
@@ -642,7 +637,7 @@ object ReportPdfGenerator {
             val tagsH = if (tags.isNotEmpty()) measureChipRowsHeight(tags.map { it.first }, innerW) + 8f else 0f
             val totalH = pad + 20f + summaryLayout.height + tagsH + pad
 
-            ensureSpace(totalH)
+            val c = ensureSpace(totalH)
             val cardTop = y
             val rect = RectF(MARGIN, cardTop, MARGIN + CONTENT_WIDTH, cardTop + totalH)
             drawCardRect(c, rect, 14f, GLASS_SURFACE, HAIRLINE_BORDER)
@@ -662,7 +657,6 @@ object ReportPdfGenerator {
             summary: String?,
             bullets: List<String>
         ) {
-            val c = canvas ?: return
             val pad = 14f
             val innerW = CONTENT_WIDTH - pad * 2f
             val sumLayout = summary?.takeIf { it.isNotBlank() }?.let {
@@ -675,7 +669,7 @@ object ReportPdfGenerator {
                 (sumLayout?.let { it.height + 8f } ?: 0f) +
                 bulletLayouts.sumOf { it.height.toDouble() + 5.0 }.toFloat() + pad
 
-            ensureSpace(totalH)
+            val c = ensureSpace(totalH)
             val cardTop = y
             val rect = RectF(MARGIN, cardTop, MARGIN + CONTENT_WIDTH, cardTop + totalH)
             drawCardRect(c, rect, 14f, GLASS_SURFACE, HAIRLINE_BORDER)
@@ -693,7 +687,6 @@ object ReportPdfGenerator {
         }
 
         private fun drawStepCard(step: TroubleshootingStep, checked: Boolean) {
-            val c = canvas ?: return
             val pad = 14f
             val innerW = CONTENT_WIDTH - pad * 2f
             val titleLayout = makeLayout(step.title, makeTextPaint(11.5f, TEXT_PRIMARY, bold = true), innerW - 34f)
@@ -715,7 +708,7 @@ object ReportPdfGenerator {
                 (confLayout?.let { 8f + it.height + 10f } ?: 0f) +
                 (ruledLayout?.let { 8f + it.height + 10f } ?: 0f) + pad
 
-            ensureSpace(totalH)
+            val c = ensureSpace(totalH)
             val cardTop = y
             val borderColor = if (checked) Color.argb(120, 16, 185, 129) else HAIRLINE_BORDER
             drawCardRect(c, RectF(MARGIN, cardTop, MARGIN + CONTENT_WIDTH, cardTop + totalH), 14f, GLASS_SURFACE, borderColor)
@@ -764,7 +757,6 @@ object ReportPdfGenerator {
         }
 
         private fun drawChatBubble(isUser: Boolean, text: String) {
-            val c = canvas ?: return
             val bubbleW = CONTENT_WIDTH * 0.86f
             val pad = 12f
             val roleLabel = if (isUser) "You" else "SonoCar Mechanic"
@@ -772,7 +764,7 @@ object ReportPdfGenerator {
             val msgLayout = makeLayout(text, makeTextPaint(9.8f, TEXT_PRIMARY), bubbleW - pad * 2f)
             val totalH = pad + 14f + msgLayout.height + pad
 
-            ensureSpace(totalH)
+            val c = ensureSpace(totalH)
             val bx = if (isUser) MARGIN + CONTENT_WIDTH - bubbleW else MARGIN
             val rect = RectF(bx, y, bx + bubbleW, y + totalH)
             val fill = if (isUser) Color.argb(36, 0, 229, 255) else GLASS_ELEVATED
@@ -785,8 +777,7 @@ object ReportPdfGenerator {
         }
 
         private fun drawSectionEyebrow(title: String, accentColor: Int) {
-            val c = canvas ?: return
-            ensureSpace(22f)
+            val c = ensureSpace(22f)
             drawEyebrowInCard(c, title, accentColor, MARGIN, y)
             y += 18f
         }
@@ -847,31 +838,40 @@ object ReportPdfGenerator {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, opts)
             val sample = max(1, min(opts.outWidth / 240, opts.outHeight / 240))
-            val bmp = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val bmp = runCatching { BitmapFactory.decodeFile(path, decodeOpts) }.getOrNull()
             if (bmp == null) {
                 drawCardRect(c, target, radius, GLASS_ELEVATED, HAIRLINE_BORDER)
                 return
             }
             try {
-                c.save()
-                val clipPath = Path().apply { addRoundRect(target, radius, radius, Path.Direction.CW) }
-                c.clipPath(clipPath)
-                val srcRatio = bmp.width.toFloat() / max(1, bmp.height)
-                val dstRatio = target.width() / max(1f, target.height())
-                val srcRect = if (srcRatio > dstRatio) {
-                    val cropW = (bmp.height * dstRatio).roundToInt()
-                    val left = ((bmp.width - cropW) / 2).coerceAtLeast(0)
-                    Rect(left, 0, left + cropW, bmp.height)
-                } else {
-                    val cropH = (bmp.width / dstRatio).roundToInt()
-                    val top = ((bmp.height - cropH) / 2).coerceAtLeast(0)
-                    Rect(0, top, bmp.width, top + cropH)
+                runCatching {
+                    c.save()
+                    val clipPath = Path().apply { addRoundRect(target, radius, radius, Path.Direction.CW) }
+                    c.clipPath(clipPath)
+                    val srcRatio = bmp.width.toFloat() / max(1, bmp.height)
+                    val dstRatio = target.width() / max(1f, target.height())
+                    val srcRect = if (srcRatio > dstRatio) {
+                        val cropW = (bmp.height * dstRatio).roundToInt()
+                        val left = ((bmp.width - cropW) / 2).coerceAtLeast(0)
+                        Rect(left, 0, left + cropW, bmp.height)
+                    } else {
+                        val cropH = (bmp.width / dstRatio).roundToInt()
+                        val top = ((bmp.height - cropH) / 2).coerceAtLeast(0)
+                        Rect(0, top, bmp.width, top + cropH)
+                    }
+                    c.drawBitmap(bmp, srcRect, target, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    c.restore()
+                    strokePaint.color = HAIRLINE_BORDER
+                    strokePaint.strokeWidth = 1f
+                    c.drawRoundRect(target, radius, radius, strokePaint)
+                }.onFailure {
+                    runCatching { c.restore() }
+                    drawCardRect(c, target, radius, GLASS_ELEVATED, HAIRLINE_BORDER)
                 }
-                c.drawBitmap(bmp, srcRect, target, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-                c.restore()
-                strokePaint.color = HAIRLINE_BORDER
-                strokePaint.strokeWidth = 1f
-                c.drawRoundRect(target, radius, radius, strokePaint)
             } finally {
                 bmp.recycle()
             }
@@ -925,6 +925,7 @@ object ReportPdfGenerator {
         }
 
         private fun elideText(text: String, paint: TextPaint, maxW: Float): String {
+            if (maxW <= 8f || text.isEmpty()) return ""
             if (paint.measureText(text) <= maxW) return text
             var end = text.length
             while (end > 1 && paint.measureText(text.substring(0, end) + "…") > maxW) {

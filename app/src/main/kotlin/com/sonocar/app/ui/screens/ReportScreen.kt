@@ -185,10 +185,17 @@ fun ReportScreen(
                                                 Intent.EXTRA_TEXT,
                                                 "Attached: SonoCar diagnostic report PDF for ${session.vehicle.displayName()}."
                                             )
-                                            clipData = ClipData.newRawUri("SonoCar Diagnostic Report", uri)
+                                            clipData = ClipData.newUri(
+                                                context.contentResolver,
+                                                "SonoCar Diagnostic Report",
+                                                uri
+                                            )
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
-                                        context.startActivity(Intent.createChooser(intent, "Share SonoCar PDF Report"))
+                                        val chooser = Intent.createChooser(intent, "Share SonoCar PDF Report").apply {
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(chooser)
                                     }.onFailure { err ->
                                         Toast.makeText(
                                             context,
