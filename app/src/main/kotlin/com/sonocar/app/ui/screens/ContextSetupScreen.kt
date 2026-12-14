@@ -560,19 +560,51 @@ fun ContextSetupScreen(
             }
 
             GlassCard {
+                val hasAnyVehicleData = selectedVehicleId.isNotBlank() ||
+                    year.isNotBlank() || make.isNotBlank() || model.isNotBlank() ||
+                    trim.isNotBlank() || engine.isNotBlank() || mileage.isNotBlank() ||
+                    vin.isNotBlank() || workshopLibraryKey.isNotBlank() || vehicleNotes.isNotBlank()
+
+                val clearVehicle = {
+                    selectedVehicleId = ""
+                    year = ""
+                    make = ""
+                    model = ""
+                    trim = ""
+                    engine = ""
+                    mileage = ""
+                    vin = ""
+                    workshopLibraryKey = ""
+                    vehicleNotes = ""
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     SectionEyebrow("VEHICLE DETAILS")
-                    Text(
-                        text = "Manage Garage",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = CyanPrimary,
-                        modifier = Modifier.clickable { onOpenGarage() }
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (hasAnyVehicleData) {
+                            Text(
+                                text = "Clear",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextSecondary,
+                                modifier = Modifier.clickable { clearVehicle() }
+                            )
+                        }
+                        Text(
+                            text = "Manage Garage",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CyanPrimary,
+                            modifier = Modifier.clickable { onOpenGarage() }
+                        )
+                    }
                 }
                 if (garageVehicles.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
@@ -586,16 +618,20 @@ fun ContextSetupScreen(
                             FilterChip(
                                 selected = selected,
                                 onClick = {
-                                    selectedVehicleId = gv.id
-                                    year = gv.year
-                                    make = gv.make
-                                    model = gv.model
-                                    trim = gv.trim
-                                    engine = gv.engine
-                                    mileage = gv.mileage
-                                    vin = gv.vin
-                                    workshopLibraryKey = gv.workshopLibraryKey
-                                    vehicleNotes = gv.notes
+                                    if (selected) {
+                                        clearVehicle()
+                                    } else {
+                                        selectedVehicleId = gv.id
+                                        year = gv.year
+                                        make = gv.make
+                                        model = gv.model
+                                        trim = gv.trim
+                                        engine = gv.engine
+                                        mileage = gv.mileage
+                                        vin = gv.vin
+                                        workshopLibraryKey = gv.workshopLibraryKey
+                                        vehicleNotes = gv.notes
+                                    }
                                 },
                                 label = { Text(gv.displayName()) },
                                 colors = FilterChipDefaults.filterChipColors(
@@ -612,6 +648,23 @@ fun ContextSetupScreen(
                                 )
                             )
                         }
+                        FilterChip(
+                            selected = !hasAnyVehicleData,
+                            onClick = { clearVehicle() },
+                            label = { Text("None / Other") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = CyanPrimary.copy(alpha = 0.18f),
+                                selectedLabelColor = CyanPrimary,
+                                containerColor = GlassSurfaceElevated.copy(alpha = 0.55f),
+                                labelColor = TextSecondary
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = !hasAnyVehicleData,
+                                borderColor = HairlineBorder,
+                                selectedBorderColor = CyanPrimary.copy(alpha = 0.6f)
+                            )
+                        )
                     }
                 }
                 val previewVehicle = VehicleProfile(

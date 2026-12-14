@@ -12,6 +12,7 @@ import {
   Sparkles,
   Square,
   Video,
+  X,
 } from "lucide-react";
 import {
   DRIVING_CONDITIONS,
@@ -101,6 +102,32 @@ export function ContextSetupView({
   const [vehicleNotes, setVehicleNotes] = useState(
     session.vehicle.notes ?? ""
   );
+
+  const hasAnyVehicleData = Boolean(
+    selectedVehicleId.trim() ||
+      year.trim() ||
+      make.trim() ||
+      model.trim() ||
+      trim.trim() ||
+      engine.trim() ||
+      mileage.trim() ||
+      vin.trim() ||
+      workshopLibraryKey.trim() ||
+      vehicleNotes.trim()
+  );
+
+  const clearVehicle = () => {
+    setSelectedVehicleId("");
+    setYear("");
+    setMake("");
+    setModel("");
+    setTrim("");
+    setEngine("");
+    setMileage("");
+    setVin("");
+    setWorkshopLibraryKey("");
+    setVehicleNotes("");
+  };
 
   const sizeMb = (session.fileSizeBytes / (1024 * 1024)).toFixed(1);
   const audioOnly = isAudioMimeType(session.mimeType, session.fileName);
@@ -497,13 +524,25 @@ export function ContextSetupView({
                   VEHICLE DETAILS
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={onOpenGarage}
-                className="text-xs font-semibold text-[#00E5FF] hover:underline"
-              >
-                Manage Garage
-              </button>
+              <div className="flex items-center gap-3">
+                {hasAnyVehicleData && (
+                  <button
+                    type="button"
+                    onClick={clearVehicle}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#94A3B8] transition hover:text-[#F43F5E]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    Clear
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onOpenGarage}
+                  className="text-xs font-semibold text-[#00E5FF] hover:underline"
+                >
+                  Manage Garage
+                </button>
+              </div>
             </div>
 
             {garageVehicles.length > 0 && (
@@ -519,16 +558,20 @@ export function ContextSetupView({
                       key={gv.id || gi}
                       type="button"
                       onClick={() => {
-                        setSelectedVehicleId(gv.id ?? "");
-                        setYear(gv.year);
-                        setMake(gv.make);
-                        setModel(gv.model);
-                        setTrim(gv.trim ?? "");
-                        setEngine(gv.engine);
-                        setMileage(gv.mileage);
-                        setVin(gv.vin ?? "");
-                        setWorkshopLibraryKey(gv.workshopLibraryKey ?? "");
-                        setVehicleNotes(gv.notes ?? "");
+                        if (selected) {
+                          clearVehicle();
+                        } else {
+                          setSelectedVehicleId(gv.id ?? "");
+                          setYear(gv.year);
+                          setMake(gv.make);
+                          setModel(gv.model);
+                          setTrim(gv.trim ?? "");
+                          setEngine(gv.engine);
+                          setMileage(gv.mileage);
+                          setVin(gv.vin ?? "");
+                          setWorkshopLibraryKey(gv.workshopLibraryKey ?? "");
+                          setVehicleNotes(gv.notes ?? "");
+                        }
                       }}
                       className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                         selected
@@ -540,6 +583,17 @@ export function ContextSetupView({
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={clearVehicle}
+                  className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                    !hasAnyVehicleData
+                      ? "border-[#00E5FF]/70 bg-[#00E5FF]/20 text-[#00E5FF]"
+                      : "border-[#1E2B3E] bg-[#151E2E]/60 text-[#94A3B8] hover:text-white"
+                  }`}
+                >
+                  None / Other
+                </button>
               </div>
             )}
 
@@ -551,7 +605,7 @@ export function ContextSetupView({
                 trim,
                 engine,
                 mileage,
-                notes: session.vehicle.notes,
+                notes: vehicleNotes,
               });
               const coilConverted = hasAbcCoilConversion({
                 year,
@@ -560,7 +614,7 @@ export function ContextSetupView({
                 trim,
                 engine,
                 mileage,
-                notes: session.vehicle.notes,
+                notes: vehicleNotes,
               });
               if (!matched && !coilConverted && !workshopLibraryKey) return null;
               return (
