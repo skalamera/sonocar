@@ -103,7 +103,47 @@ function uploadBlobWithProgress(
       }
     };
 
-    xhr.onerror = () => reject(new Error("Network error uploading video."));
+    xhr.onerror = async () => {
+      try {
+        // Google UploadServer omits Access-Control-Allow-Origin on the finalized POST response,
+        // so browsers fire xhr.onerror even after receiving HTTP 200. Query the upload URL
+        // server-side via /api/upload/finalize to retrieve the finalized file metadata.
+        const finRes = await fetch("/api/upload/finalize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ uploadUrl }),
+        });
+        const data = (await finRes.json()) as {
+          name?: string;
+          uri?: string;
+          mimeType?: string;
+          state?: string;
+          error?: string;
+        };
+        if (finRes.ok && data.name && data.uri) {
+          onPercent(100);
+          resolve({
+            name: data.name,
+            uri: data.uri,
+            mimeType: data.mimeType || blob.type || "video/mp4",
+            state: data.state || "PROCESSING",
+          });
+          return;
+        }
+        reject(
+          new Error(
+            data.error ||
+              "Network error uploading video. Please check your connection and try again."
+          )
+        );
+      } catch {
+        reject(
+          new Error(
+            "Network error uploading video. Please check your connection and try again."
+          )
+        );
+      }
+    };
     xhr.send(blob);
   });
 }

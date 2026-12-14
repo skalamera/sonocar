@@ -95,6 +95,72 @@ export async function startResumableUpload(params: {
   return { uploadUrl };
 }
 
+export function isAllowedGeminiUploadUrl(uploadUrl: string): boolean {
+  try {
+    const parsed = new URL(uploadUrl);
+    return (
+      parsed.protocol === "https:" &&
+      parsed.hostname === "generativelanguage.googleapis.com" &&
+      parsed.pathname === "/upload/v1beta/files"
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function queryFinalizedUpload(uploadUrl: string): Promise<{
+  name: string;
+  uri: string;
+  mimeType: string;
+  state: string;
+}> {
+  if (!isAllowedGeminiUploadUrl(uploadUrl)) {
+    throw new Error("Invalid Gemini upload URL.");
+  }
+
+  const res = await fetch(uploadUrl, {
+    method: "POST",
+    headers: {
+      "X-Goog-Upload-Command": "query",
+    },
+  });
+
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(
+      `Failed querying Gemini upload status (HTTP ${res.status}): ${extractGoogleError(text)}`
+    );
+  }
+
+  const status = res.headers.get("x-goog-upload-status");
+  const received = res.headers.get("x-goog-upload-size-received");
+  if (status !== "final") {
+    throw new Error(
+      `Upload did not complete (status: ${status ?? "unknown"}, received ${received ?? "0"} bytes). Please retry.`
+    );
+  }
+
+  const parsed = JSON.parse(text) as {
+    file?: {
+      name?: string;
+      uri?: string;
+      mimeType?: string;
+      state?: string;
+    };
+  };
+  const file = parsed.file;
+  if (!file?.name || !file?.uri) {
+    throw new Error("Gemini finalize query response missing file metadata.");
+  }
+
+  return {
+    name: file.name,
+    uri: file.uri,
+    mimeType: file.mimeType ?? "video/mp4",
+    state: file.state ?? "PROCESSING",
+  };
+}
+
 export async function getGeminiFileStatus(fileName: string): Promise<{
   name: string;
   uri: string;
