@@ -5,6 +5,7 @@ import {
   URGENCY_LABELS,
   formatVehicleDisplayName,
   formatVehicleSummaryLine,
+  isAudioMimeType,
   type AcousticTelemetry,
   type DiagnosticReport,
   type DiagnosticSession,
@@ -124,30 +125,53 @@ class WebPdfRenderer {
     this.drawVehicleHeroCard();
 
     const report = this.session.report;
+    const extraAtts = this.session.extraAttachments ?? [];
+    const extraNotes = (this.session.additionalNotes ?? []).filter((n) =>
+      n?.trim()
+    );
+    const hasVideoEvidence =
+      !isAudioMimeType(this.session.mimeType, this.session.fileName) ||
+      extraAtts.some((a) => !isAudioMimeType(a.mimeType, a.fileName));
+
     if (report) {
       this.drawUrgencyBanner(report);
-      if (report.timeline_moments.length > 0) {
+      if ((report.timeline_moments ?? []).length > 0) {
         this.drawTimelineCard(report);
       }
     }
 
+    if (extraAtts.length > 0 || extraNotes.length > 0) {
+      const bullets = [
+        ...extraAtts.map((a) => {
+          const kind = isAudioMimeType(a.mimeType, a.fileName)
+            ? "Audio"
+            : "Video";
+          return `${kind}: ${a.fileName}${a.acousticSummary ? ` (${a.acousticSummary})` : ""}`;
+        }),
+        ...extraNotes.map((n, idx) => `Note ${idx + 1}: ${n.trim()}`),
+      ];
+      this.drawBulletsCard("SUPPLEMENTAL EVIDENCE", C_CYAN, null, bullets);
+    }
+
     if (this.session.telemetry) {
       this.drawTelemetryCard(this.session.telemetry);
-      if (!report && this.session.telemetry.localAcousticHints.length > 0) {
+      const localHints = this.session.telemetry.localAcousticHints ?? [];
+      if (!report && localHints.length > 0) {
         this.drawBulletsCard(
           "ON-DEVICE ACOUSTIC OBSERVATIONS",
           C_CYAN,
           null,
-          this.session.telemetry.localAcousticHints
+          localHints
         );
       }
     }
 
     if (report) {
-      if (report.probable_causes.length > 0) {
+      const causes = report.probable_causes ?? [];
+      if (causes.length > 0) {
         this.drawSectionEyebrow("PROBABLE CAUSES", C_CYAN);
-        for (const cause of report.probable_causes) {
-          this.drawProbableCauseCard(cause);
+        for (const cause of causes) {
+          this.drawProbableCauseCard(cause, hasVideoEvidence);
         }
       }
 
@@ -155,34 +179,35 @@ class WebPdfRenderer {
       this.drawBulletsCard(
         "VISUAL OBSERVATIONS",
         C_BLUE,
-        report.visual_summary,
-        report.visual_observations
+        report.visual_summary ?? "",
+        report.visual_observations ?? []
       );
 
-      if (report.troubleshooting_steps.length > 0) {
+      const steps = report.troubleshooting_steps ?? [];
+      const checkedSteps = this.session.checkedSteps ?? [];
+      if (steps.length > 0) {
         this.drawSectionEyebrow("TROUBLESHOOTING CHECKLIST", C_CYAN);
-        for (const step of report.troubleshooting_steps) {
-          this.drawStepCard(
-            step,
-            this.session.checkedSteps.includes(step.step_number)
-          );
+        for (const step of steps) {
+          this.drawStepCard(step, checkedSteps.includes(step.step_number));
         }
       }
 
-      if (report.follow_up_recording_tips.length > 0) {
+      const tips = report.follow_up_recording_tips ?? [];
+      if (tips.length > 0) {
         this.drawBulletsCard(
           "NEXT CLIP RECOMMENDATIONS",
           C_CYAN,
           null,
-          report.follow_up_recording_tips
+          tips
         );
       }
     }
 
-    if (this.session.chatMessages.length > 0) {
+    const chatMessages = this.session.chatMessages ?? [];
+    if (chatMessages.length > 0) {
       this.drawSectionEyebrow("ASK MECHANIC TRANSCRIPT", C_BLUE);
-      for (const msg of this.session.chatMessages) {
-        this.drawChatBubble(msg.role === "user", msg.text);
+      for (const msg of chatMessages) {
+        this.drawChatBubble(msg.role === "user", msg.text ?? "");
       }
     }
 
@@ -304,14 +329,14 @@ class WebPdfRenderer {
     if (this.session.telemetry?.windClippingDetected) {
       chips.push({ label: "Wind Clipping Detected", color: C_AMBER });
     }
-    for (const cId of this.session.context.conditions) {
+    for (const cId of this.session.context?.conditions ?? []) {
       const lbl =
         DRIVING_CONDITIONS.find((d) => d.id === cId)?.label ?? cId;
       chips.push({ label: lbl, color: C_BLUE });
     }
 
     const chipsH = this.measureChipRowsHeight(chips, textWidth);
-    const notes = this.session.context.notes.trim();
+    const notes = (this.session.context?.notes ?? "").trim();
     const notesLines = notes
       ? this.wrapText(`Notes: ${notes}`, CONTENT_WIDTH - pad * 2, 9.5, "normal")
       : [];
@@ -410,7 +435,7 @@ class WebPdfRenderer {
     this.drawCard(MARGIN, cardTop, CONTENT_WIDTH, totalH, 16, C_SURFACE, uColor);
 
     const pillLabel = pdfSafeText(
-      URGENCY_LABELS[report.urgency_level].toUpperCase()
+      (URGENCY_LABELS[report.urgency_level] ?? "Service Soon").toUpperCase()
     );
     this.doc.setFont("helvetica", "bold");
     this.doc.setFontSize(9);
@@ -471,7 +496,7 @@ class WebPdfRenderer {
   private drawTimelineCard(report: DiagnosticReport) {
     const pad = 14;
     const innerW = CONTENT_WIDTH - pad * 2;
-    const items = report.timeline_moments.slice(0, 8).map((m) => {
+    const items = (report.timeline_moments ?? []).slice(0, 8).map((m) => {
       const badge = `${formatSec(m.timestamp_sec)} - ${m.label}`;
       const detailLines = this.wrapText(
         m.detail,
@@ -561,19 +586,28 @@ class WebPdfRenderer {
     const tileY = subY + 15 + chartH + 12;
     const tileGap = 8;
     const tileW = (innerW - tileGap * 3) / 4;
+    const domFreq = Number.isFinite(telemetry.dominantFrequencyHz)
+      ? Math.round(telemetry.dominantFrequencyHz)
+      : 0;
+    const centFreq = Number.isFinite(telemetry.spectralCentroidHz)
+      ? Math.round(telemetry.spectralCentroidHz)
+      : 0;
+    const peakDb = Number.isFinite(telemetry.peakDbFs)
+      ? Math.round(telemetry.peakDbFs)
+      : -96;
+    const rmsDb = Number.isFinite(telemetry.rmsDbFs)
+      ? Math.round(telemetry.rmsDbFs)
+      : -96;
     const tiles: [string, string][] = [
-      ["DOMINANT PITCH", `${Math.round(telemetry.dominantFrequencyHz)} Hz`],
+      ["DOMINANT PITCH", `${domFreq} Hz`],
       [
         "CADENCE",
         telemetry.isRhythmic && telemetry.estimatedPulseHz !== null
           ? `${telemetry.estimatedPulseHz} Hz`
           : "Continuous",
       ],
-      ["CENTROID", `${Math.round(telemetry.spectralCentroidHz)} Hz`],
-      [
-        "PEAK / RMS",
-        `${Math.round(telemetry.peakDbFs)} / ${Math.round(telemetry.rmsDbFs)} dB`,
-      ],
+      ["CENTROID", `${centFreq} Hz`],
+      ["PEAK / RMS", `${peakDb} / ${rmsDb} dB`],
     ];
 
     tiles.forEach(([label, val], idx) => {
@@ -599,7 +633,7 @@ class WebPdfRenderer {
     h: number,
     telemetry: AcousticTelemetry
   ) {
-    const env = telemetry.waveformEnvelope;
+    const env = telemetry.waveformEnvelope ?? [];
     if (env.length === 0) return;
     const padX = 8;
     const padY = 10;
@@ -611,7 +645,8 @@ class WebPdfRenderer {
 
     this.doc.setFillColor(...C_CYAN);
     env.forEach((amp, idx) => {
-      const norm = Math.max(0.05, Math.min(1, amp));
+      const safeAmp = Number.isFinite(amp) ? amp : 0;
+      const norm = Math.max(0.05, Math.min(1, safeAmp));
       const bh = Math.max(3, norm * usableH);
       const bx = x + padX + idx * step;
       this.doc.roundedRect(bx, centerY - bh / 2, barW, bh, 1.2, 1.2, "F");
@@ -636,7 +671,7 @@ class WebPdfRenderer {
     h: number,
     telemetry: AcousticTelemetry
   ) {
-    const bands = telemetry.spectrumBands;
+    const bands = telemetry.spectrumBands ?? [];
     if (bands.length === 0) return;
     const padX = 8;
     const padTop = 10;
@@ -647,7 +682,8 @@ class WebPdfRenderer {
     const barW = Math.max(2, step * 0.62);
 
     bands.forEach((v, idx) => {
-      const norm = Math.max(0.04, Math.min(1, v));
+      const safeV = Number.isFinite(v) ? v : 0;
+      const norm = Math.max(0.04, Math.min(1, safeV));
       const bh = Math.max(2.5, norm * usableH);
       const bx = x + padX + idx * step;
       const ratio = idx / Math.max(1, bands.length - 1);
@@ -660,9 +696,15 @@ class WebPdfRenderer {
       this.doc.roundedRect(bx, bottomBase - bh, barW, bh, 1.2, 1.2, "F");
     });
 
-    const lowPct = Math.round(telemetry.lowBandRatio * 100);
-    const midPct = Math.round(telemetry.midBandRatio * 100);
-    const highPct = Math.round(telemetry.highBandRatio * 100);
+    const lowPct = Number.isFinite(telemetry.lowBandRatio)
+      ? Math.round(telemetry.lowBandRatio * 100)
+      : 0;
+    const midPct = Number.isFinite(telemetry.midBandRatio)
+      ? Math.round(telemetry.midBandRatio * 100)
+      : 0;
+    const highPct = Number.isFinite(telemetry.highBandRatio)
+      ? Math.round(telemetry.highBandRatio * 100)
+      : 0;
     this.doc.setFont("helvetica", "bold");
     this.doc.setFontSize(7.2);
     this.doc.setTextColor(...C_BLUE);
@@ -673,18 +715,27 @@ class WebPdfRenderer {
     );
   }
 
-  private drawProbableCauseCard(cause: ProbableCause) {
+  private drawProbableCauseCard(cause: ProbableCause, hasVideoEvidence: boolean) {
     const pad = 14;
     const innerW = CONTENT_WIDTH - pad * 2;
-    const pct = Math.max(0, Math.min(100, cause.likelihood_percent));
+    const pct = Math.max(0, Math.min(100, cause.likelihood_percent ?? 50));
 
-    const titleLines = this.wrapText(cause.name, innerW - 60, 12.5, "bold");
-    const expLines = this.wrapText(cause.explanation, innerW, 9.8, "normal");
-    const audioLines = cause.audio_evidence
-      ? this.wrapText(`Audio cue: ${cause.audio_evidence}`, innerW - 16, 9.2, "normal")
+    const causeName = cause.name || "Candidate Cause";
+    const causeSystem = cause.system || "Vehicle System";
+    const causeExp = cause.explanation || "";
+    const audioText = (cause.audio_evidence ?? "").trim();
+    const rawVisualText = (cause.visual_evidence ?? "").trim();
+    const showVisual =
+      Boolean(rawVisualText) &&
+      (hasVideoEvidence || !rawVisualText.toLowerCase().startsWith("n/a"));
+
+    const titleLines = this.wrapText(causeName, innerW - 60, 12.5, "bold");
+    const expLines = this.wrapText(causeExp, innerW, 9.8, "normal");
+    const audioLines = audioText
+      ? this.wrapText(`Audio cue: ${audioText}`, innerW - 16, 9.2, "normal")
       : [];
-    const visualLines = cause.visual_evidence
-      ? this.wrapText(`Visual cue: ${cause.visual_evidence}`, innerW - 16, 9.2, "normal")
+    const visualLines = showVisual
+      ? this.wrapText(`Visual cue: ${rawVisualText}`, innerW - 16, 9.2, "normal")
       : [];
 
     const evH =
@@ -712,7 +763,7 @@ class WebPdfRenderer {
     this.doc.setFont("helvetica", "bold");
     this.doc.setFontSize(8);
     this.doc.setTextColor(...C_CYAN);
-    this.doc.text(pdfSafeText(cause.system.toUpperCase()), MARGIN + pad, cy + 9);
+    this.doc.text(pdfSafeText(causeSystem.toUpperCase()), MARGIN + pad, cy + 9);
 
     const pctText = `${pct}%`;
     this.doc.setFontSize(10.5);
@@ -822,7 +873,7 @@ class WebPdfRenderer {
       10,
       "normal"
     );
-    const tags = report.audio_characteristics
+    const tags = (report.audio_characteristics ?? [])
       .slice(0, 8)
       .map((label) => ({ label, color: C_BLUE }));
     const tagsH =
@@ -1045,35 +1096,55 @@ class WebPdfRenderer {
     const roleLabel = isUser ? "You" : "SonoCar Mechanic";
     const roleCol = isUser ? C_CYAN : C_BLUE;
     const lines = this.wrapText(text, bubbleW - pad * 2, 9.8, "normal");
-    const totalH = pad + 14 + lines.length * 13 + pad;
-
-    this.ensureSpace(totalH);
     const bx = isUser ? MARGIN + CONTENT_WIDTH - bubbleW : MARGIN;
-    this.drawCard(
-      bx,
-      this.y,
-      bubbleW,
-      totalH,
-      12,
-      isUser ? blendDark(C_CYAN, 0.16) : C_ELEVATED,
-      isUser ? C_CYAN : C_BORDER
-    );
 
-    this.doc.setFont("helvetica", "bold");
-    this.doc.setFontSize(8.5);
-    this.doc.setTextColor(...roleCol);
-    this.doc.text(roleLabel, bx + pad, this.y + pad + 7);
-    this.drawWrappedLines(
-      lines,
-      bx + pad,
-      this.y + pad + 21,
-      9.8,
-      "normal",
-      C_TEXT_PRIMARY,
-      13
-    );
+    let cursor = 0;
+    while (cursor < lines.length) {
+      const isFirstChunk = cursor === 0;
+      const headerH = isFirstChunk ? 14 : 0;
+      let avail = BOTTOM_LIMIT_Y - this.y - 10;
+      if (avail < pad * 2 + headerH + 20) {
+        this.initPageChrome(false);
+        avail = BOTTOM_LIMIT_Y - this.y - 10;
+      }
+      const maxLines = Math.max(
+        1,
+        Math.floor((avail - pad * 2 - headerH) / 13)
+      );
+      const chunk = lines.slice(cursor, cursor + maxLines);
+      const chunkH = pad + headerH + chunk.length * 13 + pad;
 
-    this.y += totalH + 8;
+      this.drawCard(
+        bx,
+        this.y,
+        bubbleW,
+        chunkH,
+        12,
+        isUser ? blendDark(C_CYAN, 0.16) : C_ELEVATED,
+        isUser ? C_CYAN : C_BORDER
+      );
+
+      let textY = this.y + pad + 9;
+      if (isFirstChunk) {
+        this.doc.setFont("helvetica", "bold");
+        this.doc.setFontSize(8.5);
+        this.doc.setTextColor(...roleCol);
+        this.doc.text(roleLabel, bx + pad, this.y + pad + 7);
+        textY = this.y + pad + 21;
+      }
+      this.drawWrappedLines(
+        chunk,
+        bx + pad,
+        textY,
+        9.8,
+        "normal",
+        C_TEXT_PRIMARY,
+        13
+      );
+
+      this.y += chunkH + 8;
+      cursor += chunk.length;
+    }
   }
 
   private drawSectionEyebrow(title: string, accent: RGB) {
@@ -1213,6 +1284,8 @@ function urgencyColor(level: UrgencyLevel): RGB {
       return C_ORANGE;
     case "DO_NOT_DRIVE":
       return C_CRIMSON;
+    default:
+      return C_AMBER;
   }
 }
 

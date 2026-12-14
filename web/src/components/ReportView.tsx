@@ -12,6 +12,9 @@ import {
   ChevronRight,
   ChevronUp,
   Circle,
+  Download,
+  ExternalLink,
+  FileText,
   Loader2,
   Mic,
   Paperclip,
@@ -124,7 +127,13 @@ export function ReportView({
   const [currentPosMs, setCurrentPosMs] = useState(0);
   const [activeTab, setActiveTab] = useState<number>(0);
   const [exportingPdf, setExportingPdf] = useState(false);
-  const [pdfSavedToast, setPdfSavedToast] = useState(false);
+  const [pdfPreview, setPdfPreview] = useState<{
+    url: string;
+    blob: Blob;
+    fileName: string;
+  } | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfDownloadedToast, setPdfDownloadedToast] = useState(false);
 
   const audioOnly = isAudioMimeType(session.mimeType, session.fileName);
 
@@ -224,6 +233,13 @@ export function ReportView({
     }
   }, [mediaClips.length, selectedClipIdx]);
 
+  useEffect(() => {
+    const url = pdfPreview?.url;
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [pdfPreview?.url]);
+
   const safeClipIdx = Math.min(selectedClipIdx, Math.max(0, mediaClips.length - 1));
   const activeClip = mediaClips[safeClipIdx] ?? mediaClips[0];
 
@@ -274,51 +290,79 @@ export function ReportView({
     RECORDING_ZONES.find((z) => z.id === session.context.zone)?.label ??
     session.context.zone;
 
-  const handleSharePdf = async () => {
+  const handleOpenPdfPreview = async () => {
     if (exportingPdf) return;
+    setPdfError(null);
     setExportingPdf(true);
     try {
       const { generateReportPdfBlob } = await import("@/lib/pdf/reportPdf");
       const { blob, fileName } = generateReportPdfBlob(session);
-      const pdfFile = new File([blob], fileName, { type: "application/pdf" });
-
-      if (
-        typeof navigator !== "undefined" &&
-        navigator.canShare &&
-        navigator.canShare({ files: [pdfFile] })
-      ) {
-        try {
-          await navigator.share({
-            files: [pdfFile],
-            title: `SonoCar Report: ${
-              session.report?.headline || formatVehicleDisplayName(session.vehicle)
-            }`,
-            text: `SonoCar diagnostic report PDF for ${formatVehicleDisplayName(
-              session.vehicle
-            )}.`,
-          });
-          return;
-        } catch (err) {
-          if (err instanceof Error && err.name === "AbortError") {
-            return;
-          }
-          // Fall through to direct download
-        }
-      }
-
       const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = fileName;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-      setPdfSavedToast(true);
-      window.setTimeout(() => setPdfSavedToast(false), 2400);
+      setPdfDownloadedToast(false);
+      setPdfPreview({ url, blob, fileName });
+    } catch (err) {
+      setPdfError(
+        err instanceof Error ? err.message : "Could not generate PDF report."
+      );
     } finally {
       setExportingPdf(false);
     }
+  };
+
+  const handleDownloadPdf = () => {
+    if (!pdfPreview) return;
+    const link = document.createElement("a");
+    link.href = pdfPreview.url;
+    link.download = pdfPreview.fileName;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setPdfDownloadedToast(true);
+    window.setTimeout(() => setPdfDownloadedToast(false), 2400);
+  };
+
+  const canNativeSharePdf = (() => {
+    if (!pdfPreview || typeof navigator === "undefined" || !navigator.canShare) {
+      return false;
+    }
+    try {
+      const f = new File([pdfPreview.blob], pdfPreview.fileName, {
+        type: "application/pdf",
+      });
+      return navigator.canShare({ files: [f] });
+    } catch {
+      return false;
+    }
+  })();
+
+  const handleNativeSharePdf = async () => {
+    if (!pdfPreview || typeof navigator === "undefined" || !navigator.share) {
+      return;
+    }
+    try {
+      const pdfFile = new File([pdfPreview.blob], pdfPreview.fileName, {
+        type: "application/pdf",
+      });
+      await navigator.share({
+        files: [pdfFile],
+        title: `SonoCar Report: ${
+          session.report?.headline || formatVehicleDisplayName(session.vehicle)
+        }`,
+        text: `SonoCar diagnostic report PDF for ${formatVehicleDisplayName(
+          session.vehicle
+        )}.`,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name !== "AbortError") {
+        handleDownloadPdf();
+      }
+    }
+  };
+
+  const handleOpenPdfTab = () => {
+    if (!pdfPreview) return;
+    window.open(pdfPreview.url, "_blank", "noopener,noreferrer");
   };
 
   const tabs = session.report
@@ -356,19 +400,14 @@ export function ReportView({
             <button
               type="button"
               disabled={exportingPdf}
-              onClick={handleSharePdf}
-              aria-label="Share diagnostic report PDF"
+              onClick={handleOpenPdfPreview}
+              aria-label="Preview and share diagnostic report PDF"
               className="flex h-9 items-center gap-1.5 rounded-full border border-[#1E2B3E] bg-[#151E2E]/80 px-3 text-xs font-semibold text-[#00E5FF] hover:border-[#00E5FF]/50 disabled:opacity-60"
             >
               {exportingPdf ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   <span>PDF...</span>
-                </>
-              ) : pdfSavedToast ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-[#10B981]" />
-                  <span className="text-[#10B981]">PDF Saved</span>
                 </>
               ) : (
                 <>
@@ -379,6 +418,20 @@ export function ReportView({
             </button>
           )}
         </header>
+
+        {pdfError && (
+          <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-[#F43F5E]/50 bg-[#F43F5E]/15 px-3.5 py-2.5 text-xs text-[#FDA4AF]">
+            <span>{pdfError}</span>
+            <button
+              type="button"
+              aria-label="Dismiss PDF error"
+              onClick={() => setPdfError(null)}
+              className="shrink-0 text-[#FDA4AF] hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
 
         {activeRun ? (
           <AnalysisPipelineCard run={activeRun} audioOnly={audioOnly} />
@@ -814,6 +867,76 @@ export function ReportView({
           </div>
         )}
       </div>
+
+      {pdfPreview && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Diagnostic Report PDF Preview"
+          className="fixed inset-0 z-50 flex flex-col bg-[#06090F]/95 backdrop-blur-md"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2B3E] bg-[#0B111C] px-4 py-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <FileText className="h-4 w-4 shrink-0 text-[#00E5FF]" />
+              <span className="truncate text-xs font-semibold text-[#F8FAFC]">
+                {pdfPreview.fileName}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                className="cyan-gradient-btn inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold"
+              >
+                {pdfDownloadedToast ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    <span>Saved</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Download PDF</span>
+                  </>
+                )}
+              </button>
+              {canNativeSharePdf && (
+                <button
+                  type="button"
+                  onClick={handleNativeSharePdf}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#1E2B3E] bg-[#151E2E] px-3 py-1.5 text-xs font-semibold text-[#F8FAFC] hover:border-[#00E5FF]/50"
+                >
+                  <Share2 className="h-3.5 w-3.5 text-[#00E5FF]" />
+                  <span>Share</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleOpenPdfTab}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#1E2B3E] bg-[#151E2E] px-3 py-1.5 text-xs font-semibold text-[#F8FAFC] hover:border-[#00E5FF]/50"
+              >
+                <ExternalLink className="h-3.5 w-3.5 text-[#38BDF8]" />
+                <span>Open in Tab</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Close PDF preview"
+                onClick={() => setPdfPreview(null)}
+                className="flex h-8 w-8 items-center justify-center rounded-full border border-[#1E2B3E] bg-[#151E2E] text-[#94A3B8] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+          <div className="min-h-0 flex-1 p-2 sm:p-4">
+            <iframe
+              src={pdfPreview.url}
+              title={pdfPreview.fileName}
+              className="h-full w-full rounded-xl border border-[#1E2B3E] bg-[#06090F]"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -183,4 +183,33 @@ describe("reportPdf", () => {
     expect(String.fromCharCode(...offlineBytes.slice(0, 5))).toBe("%PDF-");
     expect(offlineBytes.length).toBeGreaterThan(1500);
   });
+
+  it("renders audio-only sessions with supplemental evidence and paginates long chat transcripts cleanly", () => {
+    const base = createSampleSession(true);
+    const longText = Array.from({ length: 120 }, (_, i) => `Sentence ${i + 1}: Inspect front poly-V belt and idler bearing safely.`).join(" ");
+    const audioSupplementalSession: DiagnosticSession = {
+      ...base,
+      fileName: "idle-squeal.m4a",
+      mimeType: "audio/mp4",
+      extraAttachments: [
+        {
+          id: "att-1",
+          fileName: "belt-video.mp4",
+          mimeType: "video/mp4",
+          fileSizeBytes: 2_000_000,
+          addedAtMs: 1797206450000,
+          acousticSummary: "Peak 3310 Hz · Continuous",
+        },
+      ],
+      additionalNotes: ["Noise decreases slightly when coolant warms up."],
+      chatMessages: [
+        { id: "c1", role: "user", text: "Could this be the tandem pump?", timestampMs: 1 },
+        { id: "c2", role: "model", text: longText, timestampMs: 2 },
+      ],
+    };
+
+    const bytes = generateReportPdfBytes(audioSupplementalSession);
+    expect(String.fromCharCode(...bytes.slice(0, 5))).toBe("%PDF-");
+    expect(bytes.length).toBeGreaterThan(3500);
+  });
 });
