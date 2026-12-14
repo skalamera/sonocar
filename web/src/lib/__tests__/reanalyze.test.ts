@@ -166,4 +166,28 @@ describe("resolveMomentClipIndex", () => {
     expect(resolveMomentClipIndex({ modality: "audio_and_video" }, clips)).toBe(1);
     expect(resolveMomentClipIndex({ modality: "audio" }, clips)).toBe(0);
   });
+
+  it("drops video override instructions when rebuilding fresh after removing a video", () => {
+    const prompt = buildReanalyzePrompt({
+      vehicle: {
+        ...EMPTY_VEHICLE,
+        year: "2003",
+        make: "Mercedes-Benz",
+        model: "CL600",
+      },
+      context: {
+        zone: "ENGINE_BAY",
+        conditions: ["WARM_IDLE"],
+        notes: "Idle squeal",
+      },
+      primaryFileName: "idle.m4a",
+      primaryIsAudio: true,
+      additionalContext: "Remaining note only",
+      hasAnyVideo: false,
+    });
+    expect(prompt).not.toContain("CRITICAL — VIDEO FRAMES ARE PRESENT IN THIS SESSION");
+    expect(prompt).toContain("Audio-only session (no video frames provided yet)");
+    expect(formatSupplementalSummary([], ["Remaining note only"])).toBe("1 note added");
+    expect(formatSupplementalSummary([], [])).toBe("");
+  });
 });

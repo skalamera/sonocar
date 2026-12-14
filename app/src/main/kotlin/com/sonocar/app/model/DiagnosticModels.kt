@@ -225,7 +225,8 @@ data class DiagnosticSession(
     val checkedSteps: Set<Int> = emptySet(),
     val chatMessages: List<ChatMessage> = emptyList(),
     val extraAttachments: List<MediaAttachment> = emptyList(),
-    val additionalNotes: List<String> = emptyList()
+    val additionalNotes: List<String> = emptyList(),
+    val needsReanalyze: Boolean = false
 ) {
     fun isAudioSession(): Boolean = isAudioOnly || isAudioFilePath(videoFilePath)
 }

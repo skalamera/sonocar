@@ -255,6 +255,7 @@ export interface DiagnosticSession {
   chatMessages: ChatMessage[];
   extraAttachments?: MediaAttachment[];
   additionalNotes?: string[];
+  needsReanalyze?: boolean;
 }
 
 const AUDIO_EXT_TO_MIME: Record<string, string> = {

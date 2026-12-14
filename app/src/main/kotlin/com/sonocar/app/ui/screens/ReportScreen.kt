@@ -75,6 +75,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -139,7 +140,9 @@ fun ReportScreen(
     onReanalyze: (String, List<Uri>) -> Unit,
     onOpenSettings: () -> Unit,
     onToggleStep: (Int) -> Unit,
-    onSendChat: (String, List<Uri>) -> Unit
+    onSendChat: (String, List<Uri>) -> Unit,
+    onRemoveAttachment: (String) -> Unit = {},
+    onRemoveNote: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -262,7 +265,8 @@ fun ReportScreen(
                     fileName = java.io.File(session.videoFilePath).name,
                     filePath = session.videoFilePath,
                     isAudio = audioOnly,
-                    telemetry = session.telemetry
+                    telemetry = session.telemetry,
+                    isRemovable = false
                 )
             )
             val seenIds = mutableSetOf(session.id)
@@ -277,7 +281,8 @@ fun ReportScreen(
                     fileName = att.fileName,
                     filePath = att.filePath,
                     isAudio = isAttAudio,
-                    telemetry = att.telemetry
+                    telemetry = att.telemetry,
+                    isRemovable = true
                 )
             }
             var chatNum = 0
@@ -294,7 +299,8 @@ fun ReportScreen(
                             fileName = att.fileName,
                             filePath = att.filePath,
                             isAudio = isAttAudio,
-                            telemetry = att.telemetry
+                            telemetry = att.telemetry,
+                            isRemovable = true
                         )
                     }
                 }
@@ -306,6 +312,12 @@ fun ReportScreen(
             formatSupplementalSummary(session.extraAttachments, session.additionalNotes)
         }
         val pagerState = rememberPagerState(pageCount = { mediaClips.size.coerceAtLeast(1) })
+        LaunchedEffect(mediaClips.size) {
+            val maxIdx = mediaClips.lastIndex.coerceAtLeast(0)
+            if (pagerState.currentPage > maxIdx) {
+                pagerState.scrollToPage(maxIdx)
+            }
+        }
         val triggerSeek: (Int, Double) -> Unit = { targetClipIdx, sec ->
             val clampedIdx = targetClipIdx.coerceIn(0, mediaClips.lastIndex)
             seekRequest = Triple(System.nanoTime(), clampedIdx, sec)
@@ -359,8 +371,34 @@ fun ReportScreen(
                     item {
                         RefineDiagnosisCard(
                             session = session,
-                            onReanalyze = onReanalyze
+                            onReanalyze = onReanalyze,
+                            onRemoveAttachment = onRemoveAttachment,
+                            onRemoveNote = onRemoveNote
                         )
+                    }
+                    if (session.needsReanalyze) {
+                        item {
+                            GlassCard(accentBorder = true, cornerRadius = 18.dp, contentPadding = 14.dp) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Evidence removed — Re-Analyze Now",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = CyanPrimary
+                                    )
+                                    Text(
+                                        text = "Re-analyze to refresh all tabs without the removed item(s).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary
+                                    )
+                                    CyanGradientButton(
+                                        text = "Re-Analyze Now",
+                                        icon = Icons.Rounded.Refresh,
+                                        onClick = { onReanalyze("", emptyList()) }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -387,7 +425,8 @@ fun ReportScreen(
                         if (pagerState.currentPage == clipIdx) {
                             currentPosMs = posMs
                         }
-                    }
+                    },
+                    onRemoveAttachment = onRemoveAttachment
                 )
             }
 
@@ -720,7 +759,8 @@ private data class ReportMediaClip(
     val fileName: String,
     val filePath: String,
     val isAudio: Boolean,
-    val telemetry: AcousticTelemetry?
+    val telemetry: AcousticTelemetry?,
+    val isRemovable: Boolean = false
 )
 
 @Composable
@@ -752,7 +792,8 @@ private fun MediaClipsCarousel(
     pagerState: PagerState,
     seekRequest: Triple<Long, Int, Double>?,
     onSelectPage: (Int) -> Unit,
-    onPositionChanged: (Int, Long) -> Unit
+    onPositionChanged: (Int, Long) -> Unit,
+    onRemoveAttachment: (String) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (mediaClips.size > 1) {
@@ -850,7 +891,10 @@ private fun MediaClipsCarousel(
                 isAudioOnly = clip.isAudio,
                 isActive = pagerState.currentPage == pageIdx,
                 badgeLabel = "${clip.sourceBadge}$counterSuffix",
-                displayFileName = clip.fileName
+                displayFileName = clip.fileName,
+                onDelete = if (clip.isRemovable) {
+                    { onRemoveAttachment(clip.id) }
+                } else null
             )
         }
 
@@ -1390,7 +1434,9 @@ private fun resolveUriDisplayName(context: Context, uri: Uri): String {
 @Composable
 private fun RefineDiagnosisCard(
     session: DiagnosticSession,
-    onReanalyze: (String, List<Uri>) -> Unit
+    onReanalyze: (String, List<Uri>) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onRemoveNote: (Int) -> Unit
 ) {
     val context = LocalContext.current
     var expanded by remember { mutableStateOf(false) }
@@ -1442,7 +1488,7 @@ private fun RefineDiagnosisCard(
                             color = TextPrimary
                         )
                         Text(
-                            text = if (summaryText.isNotEmpty()) "$summaryText · Tap to add more"
+                            text = if (summaryText.isNotEmpty()) "$summaryText · Tap to add or remove"
                             else "Attach another angle, cold-start audio, or test results",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
@@ -1485,6 +1531,15 @@ private fun RefineDiagnosisCard(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                Spacer(Modifier.width(5.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Remove ${att.fileName}",
+                                    tint = TextMuted,
+                                    modifier = Modifier
+                                        .size(13.dp)
+                                        .clickable { onRemoveAttachment(att.id) }
+                                )
                             }
                         }
                     }
@@ -1499,12 +1554,23 @@ private fun RefineDiagnosisCard(
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(GlassSurfaceElevated.copy(alpha = 0.6f))
                                     .border(1.dp, HairlineBorder, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = "Note ${idx + 1}: $note",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary
+                                    color = TextSecondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Remove note ${idx + 1}",
+                                    tint = TextMuted,
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .clickable { onRemoveNote(idx) }
                                 )
                             }
                         }
@@ -1569,9 +1635,13 @@ private fun RefineDiagnosisCard(
                     }
                 }
 
-                val canSubmit = extraNotes.isNotBlank() || queuedUris.isNotEmpty()
+                val canSubmit = extraNotes.isNotBlank() || queuedUris.isNotEmpty() || session.needsReanalyze
                 CyanGradientButton(
-                    text = "Re-Analyze with New Evidence",
+                    text = if (session.needsReanalyze && extraNotes.isBlank() && queuedUris.isEmpty()) {
+                        "Re-Analyze with Updated Evidence"
+                    } else {
+                        "Re-Analyze with New Evidence"
+                    },
                     icon = Icons.Rounded.AutoAwesome,
                     enabled = canSubmit,
                     onClick = {

@@ -159,6 +159,12 @@ fun MainNavigation(
                         onToggleStep = { stepNum -> viewModel.toggleStepChecked(session.id, stepNum) },
                         onSendChat = { question, uris ->
                             viewModel.sendFollowUpQuestion(session.id, question, uris)
+                        },
+                        onRemoveAttachment = { attachmentId ->
+                            viewModel.removeSupplementalAttachment(session.id, attachmentId)
+                        },
+                        onRemoveNote = { noteIdx ->
+                            viewModel.removeSupplementalNote(session.id, noteIdx)
                         }
                     )
                 }

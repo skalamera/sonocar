@@ -111,6 +111,19 @@ export async function getSessionAttachmentBlobs(
   }
 }
 
+export async function deleteAttachmentBlob(
+  sessionId: string,
+  attachmentId: string
+): Promise<void> {
+  if (typeof window === "undefined") return;
+  try {
+    const db = await getDb();
+    await db.delete(VIDEOS_STORE, attachmentBlobKey(sessionId, attachmentId));
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
 export async function deleteSession(
   sessionId: string
 ): Promise<DiagnosticSession[]> {

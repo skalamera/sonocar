@@ -18,6 +18,7 @@ import com.sonocar.app.model.MediaAttachment
 import com.sonocar.app.model.RecordingZone
 import com.sonocar.app.model.VehicleKnowledgeRegistry
 import com.sonocar.app.model.VehicleProfile
+import com.sonocar.app.model.isAudioAttachment
 import com.sonocar.app.network.CharmManualMatch
 import com.sonocar.app.network.DecodedVinResult
 import com.sonocar.app.network.GeminiDiagnosticClient
@@ -350,7 +351,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     telemetry = telemetry,
                     report = result.report,
                     interactionId = result.interactionId,
-                    modelUsed = model
+                    modelUsed = model,
+                    checkedSteps = emptySet(),
+                    needsReanalyze = false
                 )
                 _sessions.value = sessionRepo.upsertSession(finalSession)
                 _analysisState.value = AnalysisProgressState.Idle
@@ -397,6 +400,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return t to summary
     }
 
+    fun removeSupplementalAttachment(sessionId: String, attachmentId: String) {
+        val session = getSession(sessionId) ?: return
+        val removedFiles = buildList {
+            addAll(session.extraAttachments.filter { it.id == attachmentId }.map { it.filePath })
+            session.chatMessages.forEach { msg ->
+                addAll(msg.attachments.filter { it.id == attachmentId }.map { it.filePath })
+            }
+        }
+        removedFiles.forEach { path ->
+            if (path.isNotBlank()) runCatching { File(path).delete() }
+        }
+        val nextExtras = session.extraAttachments.filterNot { it.id == attachmentId }
+        val nextMsgs = session.chatMessages.map { msg ->
+            msg.copy(attachments = msg.attachments.filterNot { it.id == attachmentId })
+        }
+        _sessions.value = sessionRepo.upsertSession(
+            session.copy(
+                extraAttachments = nextExtras,
+                chatMessages = nextMsgs,
+                needsReanalyze = true
+            )
+        )
+    }
+
+    fun removeSupplementalNote(sessionId: String, noteIndex: Int) {
+        val session = getSession(sessionId) ?: return
+        if (noteIndex !in session.additionalNotes.indices) return
+        val nextNotes = session.additionalNotes.filterIndexed { idx, _ -> idx != noteIndex }
+        _sessions.value = sessionRepo.upsertSession(
+            session.copy(
+                additionalNotes = nextNotes,
+                needsReanalyze = true
+            )
+        )
+    }
+
     fun reanalyzeSession(
         sessionId: String,
         additionalContext: String,
@@ -404,7 +443,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val existing = getSession(sessionId) ?: return
         val trimmedContext = additionalContext.trim()
-        if (trimmedContext.isEmpty() && attachmentUris.isEmpty()) return
+        val rebuildFresh = existing.needsReanalyze
+        if (trimmedContext.isEmpty() && attachmentUris.isEmpty() && !rebuildFresh) return
 
         val apiKey = settingsRepo.getApiKey()
         if (apiKey.isBlank()) {
@@ -415,17 +455,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        val remainingExtras = existing.extraAttachments
+        val remainingNotes = existing.additionalNotes.map { it.trim() }.filter { it.isNotEmpty() }
+        val combinedNotes = if (trimmedContext.isNotEmpty()) remainingNotes + trimmedContext else remainingNotes
+
+        if (rebuildFresh && remainingExtras.isEmpty() && attachmentUris.isEmpty() && combinedNotes.isEmpty()) {
+            _sessions.value = sessionRepo.upsertSession(
+                existing.copy(needsReanalyze = false, checkedSteps = emptySet())
+            )
+            startDiagnosis(sessionId, existing.vehicle, existing.context, useAi = true)
+            return
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val resolver = getApplication<Application>().contentResolver
                 val uploadedAttachments = mutableListOf<UploadedMediaAttachment>()
                 val attachmentMetas = mutableListOf<MediaAttachment>()
-                var reanalyzeMode = if (attachmentUris.isEmpty()) "reanalyze_context" else "reanalyze_audio"
+                val hasVideoInput = attachmentUris.any {
+                    resolver.getType(it)?.lowercase()?.startsWith("video/") == true
+                } || (rebuildFresh && (!existing.isAudioSession() || remainingExtras.any { !it.isAudioAttachment() }))
+                var reanalyzeMode = when {
+                    hasVideoInput -> "reanalyze_video"
+                    attachmentUris.isNotEmpty() || rebuildFresh -> "reanalyze_audio"
+                    else -> "reanalyze_context"
+                }
 
                 if (attachmentUris.isNotEmpty()) {
-                    if (attachmentUris.any { resolver.getType(it)?.lowercase()?.startsWith("video/") == true }) {
-                        reanalyzeMode = "reanalyze_video"
-                    }
                     _analysisState.value = AnalysisProgressState.Running(
                         sessionId = sessionId,
                         stepIndex = 1,
@@ -436,7 +492,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val attId = UUID.randomUUID().toString()
                         attId to sessionRepo.importAttachmentUri(resolver, uri, attId)
                     }
-                    reanalyzeMode = if (imported.any { !it.second.third }) "reanalyze_video" else "reanalyze_audio"
+                    if (imported.any { !it.second.third }) {
+                        reanalyzeMode = "reanalyze_video"
+                    }
                     _analysisState.value = AnalysisProgressState.Running(
                         sessionId = sessionId,
                         stepIndex = 1,
@@ -478,8 +536,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // Upload primary file too if prior interaction ID is absent
-                val primaryUploaded = if (existing.interactionId.isNullOrBlank()) {
+                // Re-upload primary file when rebuilding fresh after removals or if prior interaction ID is absent
+                val primaryUploaded = if (rebuildFresh || existing.interactionId.isNullOrBlank()) {
                     val primaryFile = File(existing.videoFilePath)
                     if (primaryFile.exists()) {
                         geminiClient.uploadVideoAndAwaitActive(
@@ -498,6 +556,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else null
                 } else null
 
+                val rebuiltExistingMedia = mutableListOf<UploadedMediaAttachment>()
+                val uncachedRemaining = mutableListOf<MediaAttachment>()
+                if (rebuildFresh && remainingExtras.isNotEmpty()) {
+                    remainingExtras.forEach { att ->
+                        val attFile = File(att.filePath)
+                        if (!attFile.exists()) {
+                            uncachedRemaining += att
+                        } else {
+                            val up = geminiClient.uploadVideoAndAwaitActive(
+                                videoFile = attFile,
+                                apiKey = apiKey,
+                                onStage = { stageMsg ->
+                                    val step = if (stageMsg.contains("Processing", ignoreCase = true)) 3 else 2
+                                    _analysisState.value = AnalysisProgressState.Running(
+                                        sessionId = sessionId,
+                                        stepIndex = step,
+                                        message = "${att.fileName}: $stageMsg",
+                                        mode = reanalyzeMode
+                                    )
+                                }
+                            )
+                            rebuiltExistingMedia += UploadedMediaAttachment(
+                                file = up,
+                                fileName = att.fileName,
+                                acousticSummary = att.acousticSummary
+                            )
+                        }
+                    }
+                }
+
                 val model = existing.modelUsed ?: settingsRepo.getSelectedModel()
                 val dossier = VehicleKnowledgeRegistry.match(existing.vehicle)
                 val coilConverted = VehicleKnowledgeRegistry.hasAbcCoilConversion(existing.vehicle)
@@ -506,7 +594,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     existing.context.zone.label,
                     trimmedContext,
                     existing.additionalNotes.joinToString(" "),
-                    uploadedAttachments.joinToString(" ") { it.acousticSummary },
+                    (rebuiltExistingMedia + uploadedAttachments).joinToString(" ") { it.acousticSummary },
                     if (coilConverted) "strutmasters abc delete control arm steering pump" else ""
                 ).filter { it.isNotBlank() }.joinToString(" ")
 
@@ -519,7 +607,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val (recalls, workshopSnippets) = coroutineScope {
                     val recallsDeferred = async {
-                        if (existing.interactionId.isNullOrBlank()) {
+                        if (rebuildFresh || existing.interactionId.isNullOrBlank()) {
                             nhtsaClient.fetchRecalls(
                                 vin = existing.vehicle.vin,
                                 make = existing.vehicle.make,
@@ -536,15 +624,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     recallsDeferred.await() to workshopDeferred.await()
                 }
 
-                val priorSummary = existing.report?.let {
+                val priorSummary = if (rebuildFresh) "" else existing.report?.let {
                     "${it.headline} (${it.pinpointedSourceArea}): ${it.driveabilityVerdict}"
                 }.orEmpty()
 
                 val res = geminiClient.reanalyze(
-                    previousInteractionId = existing.interactionId,
+                    previousInteractionId = if (rebuildFresh) null else existing.interactionId,
                     primaryFile = primaryUploaded,
-                    additionalMedia = uploadedAttachments,
-                    additionalContext = trimmedContext,
+                    additionalMedia = rebuiltExistingMedia + uploadedAttachments,
+                    additionalContext = if (rebuildFresh) combinedNotes.joinToString("\n") else trimmedContext,
                     priorSummary = priorSummary,
                     vehicle = existing.vehicle,
                     context = existing.context,
@@ -553,8 +641,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     model = model,
                     primaryFileName = File(existing.videoFilePath).name,
                     primaryIsAudio = existing.isAudioSession(),
-                    existingAttachments = existing.extraAttachments,
-                    existingNotes = existing.additionalNotes,
+                    existingAttachments = if (rebuildFresh) uncachedRemaining else remainingExtras,
+                    existingNotes = if (rebuildFresh) emptyList() else existing.additionalNotes,
                     dossier = dossier,
                     recalls = recalls,
                     workshopSnippets = workshopSnippets
@@ -570,7 +658,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     modelUsed = model,
                     extraAttachments = latest.extraAttachments + attachmentMetas,
                     additionalNotes = updatedNotes,
-                    checkedSteps = emptySet()
+                    checkedSteps = emptySet(),
+                    needsReanalyze = false
                 )
                 _sessions.value = sessionRepo.upsertSession(updated)
                 _analysisState.value = AnalysisProgressState.Idle

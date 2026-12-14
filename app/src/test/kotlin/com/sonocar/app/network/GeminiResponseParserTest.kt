@@ -1,5 +1,6 @@
 package com.sonocar.app.network
 
+import com.sonocar.app.model.DiagnosticSession
 import com.sonocar.app.model.MediaAttachment
 import com.sonocar.app.model.TimelineMoment
 import com.sonocar.app.model.UrgencyLevel
@@ -106,5 +107,13 @@ class GeminiResponseParserTest {
         assertEquals(1, resolveMomentClipIndex(null, "video", flags))
         assertEquals(1, resolveMomentClipIndex(null, "audio_and_video", flags))
         assertEquals(0, resolveMomentClipIndex(null, "audio", flags))
+    }
+
+    @Test
+    fun diagnosticSession_defaultsNeedsReanalyzeToFalseForLegacyJson() {
+        val parser = Json { ignoreUnknownKeys = true }
+        val legacySessionJson = """{"id":"s1","createdAtMs":100,"videoFilePath":"/tmp/idle.m4a"}"""
+        val decoded = parser.decodeFromString<DiagnosticSession>(legacySessionJson)
+        assertEquals(false, decoded.needsReanalyze)
     }
 }

@@ -46,6 +46,14 @@ export async function POST(req: Request) {
     const additionalMedia = Array.isArray(body.additionalMedia)
       ? body.additionalMedia.filter((m) => Boolean(m?.uri))
       : [];
+    const existingAttachments = Array.isArray(body.existingAttachments)
+      ? body.existingAttachments
+      : [];
+    const existingNotes = Array.isArray(body.existingNotes)
+      ? body.existingNotes.filter(
+          (n) => typeof n === "string" && n.trim().length > 0
+        )
+      : [];
     const additionalContext = (body.additionalContext ?? "").trim();
 
     if (!body.vehicle || !body.context) {
@@ -54,7 +62,13 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
-    if (additionalMedia.length === 0 && !additionalContext) {
+    if (
+      additionalMedia.length === 0 &&
+      !additionalContext &&
+      existingAttachments.length === 0 &&
+      existingNotes.length === 0 &&
+      !body.primaryMedia?.uri
+    ) {
       return NextResponse.json(
         {
           error:
@@ -75,12 +89,8 @@ export async function POST(req: Request) {
       primaryMedia: body.primaryMedia ?? null,
       primaryFileName: body.primaryFileName,
       primaryIsAudio: body.primaryIsAudio,
-      existingAttachments: Array.isArray(body.existingAttachments)
-        ? body.existingAttachments
-        : [],
-      existingNotes: Array.isArray(body.existingNotes)
-        ? body.existingNotes
-        : [],
+      existingAttachments,
+      existingNotes,
       additionalMedia,
       additionalContext,
       priorSummary: body.priorSummary,

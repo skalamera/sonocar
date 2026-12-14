@@ -32,6 +32,7 @@ import {
   encodeMonoWav16,
 } from "@/lib/audio/windFilter";
 import {
+  deleteAttachmentBlob,
   deleteSession,
   deleteGarageVehicle,
   getActiveVehicle,
@@ -395,6 +396,49 @@ export function SonoCarApp({
     return { fileUri, fileMime };
   };
 
+  const handleRemoveAttachment = async (
+    sessionId: string,
+    attachmentId: string
+  ) => {
+    const session = sessions.find((s) => s.id === sessionId);
+    if (!session) return;
+    await deleteAttachmentBlob(sessionId, attachmentId);
+    setAttachmentBlobs((prev) => {
+      if (!(attachmentId in prev)) return prev;
+      const next = { ...prev };
+      delete next[attachmentId];
+      return next;
+    });
+    const nextExtras = (session.extraAttachments ?? []).filter(
+      (a) => a.id !== attachmentId
+    );
+    const nextMessages = session.chatMessages.map((msg) => ({
+      ...msg,
+      attachments: msg.attachments?.filter((a) => a.id !== attachmentId),
+    }));
+    const updated: DiagnosticSession = {
+      ...session,
+      extraAttachments: nextExtras,
+      chatMessages: nextMessages,
+      needsReanalyze: true,
+    };
+    setSessions(await saveSession(updated));
+  };
+
+  const handleRemoveNote = async (sessionId: string, noteIndex: number) => {
+    const session = sessions.find((s) => s.id === sessionId);
+    if (!session) return;
+    const nextNotes = (session.additionalNotes ?? []).filter(
+      (_, i) => i !== noteIndex
+    );
+    const updated: DiagnosticSession = {
+      ...session,
+      additionalNotes: nextNotes,
+      needsReanalyze: true,
+    };
+    setSessions(await saveSession(updated));
+  };
+
   const handleReanalyze = async (
     sessionId: string,
     additionalContext: string,
@@ -404,16 +448,48 @@ export function SonoCarApp({
     if (!existing || !aiConfigured) return;
 
     const trimmedContext = additionalContext.trim();
-    if (!trimmedContext && files.length === 0) return;
+    const rebuildFresh = Boolean(existing.needsReanalyze);
+    if (!trimmedContext && files.length === 0 && !rebuildFresh) return;
+
+    const remainingExtras = existing.extraAttachments ?? [];
+    const remainingNotes = (existing.additionalNotes ?? []).filter(
+      (n) => n.trim().length > 0
+    );
+    const combinedNotes = trimmedContext
+      ? [...remainingNotes, trimmedContext]
+      : remainingNotes;
+
+    if (
+      rebuildFresh &&
+      remainingExtras.length === 0 &&
+      files.length === 0 &&
+      combinedNotes.length === 0
+    ) {
+      setSessions(
+        await saveSession({
+          ...existing,
+          needsReanalyze: false,
+          checkedSteps: [],
+        })
+      );
+      await runDiagnosis(sessionId, existing.vehicle, existing.context, true);
+      return;
+    }
 
     try {
-      const reanalyzeMode: AnalysisMode =
-        files.length > 0
-          ? files.some(
-              (f) => !isAudioMimeType(inferMediaMimeType(f.name, f.type), f.name)
-            )
-            ? "reanalyze_video"
-            : "reanalyze_audio"
+      const hasVideoInput =
+        files.some(
+          (f) => !isAudioMimeType(inferMediaMimeType(f.name, f.type), f.name)
+        ) ||
+        (rebuildFresh &&
+          (!isAudioMimeType(existing.mimeType, existing.fileName) ||
+            remainingExtras.some(
+              (a) => !isAudioMimeType(a.mimeType, a.fileName)
+            )));
+      const reanalyzeMode: AnalysisMode = hasVideoInput
+        ? "reanalyze_video"
+        : files.length > 0 || rebuildFresh
+          ? "reanalyze_audio"
           : "reanalyze_context";
 
       const uploadedAttachments: Array<{
@@ -472,10 +548,10 @@ export function SonoCarApp({
         }
       }
 
-      // If no previous interaction ID, re-upload primary media so Gemini still has full context
+      // Re-upload primary media when rebuilding fresh after removals or when no prior interaction ID exists
       let primaryMedia: { uri: string; mimeType: string; fileName: string } | null =
         null;
-      if (!existing.interactionId) {
+      if (rebuildFresh || !existing.interactionId) {
         const blob = activeBlob ?? (await getVideoBlob(sessionId));
         if (blob) {
           const pMime = inferMediaMimeType(
@@ -506,6 +582,75 @@ export function SonoCarApp({
         }
       }
 
+      const rebuiltExistingMediaParts: Array<{
+        uri: string;
+        mimeType: string;
+        fileName: string;
+        acousticSummary?: string;
+      }> = [];
+      const uncachedExistingMetas: Array<{
+        fileName: string;
+        mimeType: string;
+        acousticSummary?: string;
+      }> = [];
+
+      if (rebuildFresh && remainingExtras.length > 0) {
+        const missingIds = remainingExtras
+          .filter((a) => !attachmentBlobs[a.id])
+          .map((a) => a.id);
+        const diskBlobs =
+          missingIds.length > 0
+            ? await getSessionAttachmentBlobs(sessionId, missingIds)
+            : {};
+
+        for (let i = 0; i < remainingExtras.length; i++) {
+          const att = remainingExtras[i];
+          const blob = attachmentBlobs[att.id] ?? diskBlobs[att.id];
+          if (!blob) {
+            uncachedExistingMetas.push({
+              fileName: att.fileName,
+              mimeType: att.mimeType,
+              acousticSummary: att.acousticSummary,
+            });
+            continue;
+          }
+          const mime = inferMediaMimeType(att.fileName, att.mimeType || blob.type);
+          const up = await uploadFileToGemini(
+            blob,
+            att.fileName,
+            mime,
+            att.fileName,
+            (stage, msg, pct) => {
+              setAnalysis({
+                kind: "running",
+                sessionId,
+                stepIndex: stage === "processing" ? 3 : 2,
+                message: msg,
+                uploadPercent: pct,
+                mode: reanalyzeMode,
+              });
+            }
+          );
+          rebuiltExistingMediaParts.push({
+            uri: up.fileUri,
+            mimeType: up.fileMime || mime,
+            fileName: att.fileName,
+            acousticSummary: att.acousticSummary,
+          });
+        }
+      }
+
+      if (
+        rebuildFresh &&
+        !primaryMedia &&
+        rebuiltExistingMediaParts.length === 0 &&
+        uploadedAttachments.length === 0
+      ) {
+        throw new Error(
+          "Original recording unavailable in browser storage — re-attach it first to re-analyze."
+        );
+      }
+
       const model = existing.modelUsed || selectedModel;
       setAnalysis({
         kind: "running",
@@ -523,24 +668,31 @@ export function SonoCarApp({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          previousInteractionId: existing.interactionId,
+          previousInteractionId: rebuildFresh ? null : existing.interactionId,
           primaryMedia,
           primaryFileName: existing.fileName,
           primaryIsAudio: isAudioMimeType(existing.mimeType, existing.fileName),
-          existingAttachments: (existing.extraAttachments ?? []).map((a) => ({
-            fileName: a.fileName,
-            mimeType: a.mimeType,
-            acousticSummary: a.acousticSummary,
-          })),
-          existingNotes: existing.additionalNotes ?? [],
-          additionalMedia: uploadedAttachments.map((u) => ({
-            uri: u.uri,
-            mimeType: u.mimeType,
-            fileName: u.meta.fileName,
-            acousticSummary: u.meta.acousticSummary,
-          })),
-          additionalContext: trimmedContext,
-          priorSummary,
+          existingAttachments: rebuildFresh
+            ? uncachedExistingMetas
+            : remainingExtras.map((a) => ({
+                fileName: a.fileName,
+                mimeType: a.mimeType,
+                acousticSummary: a.acousticSummary,
+              })),
+          existingNotes: rebuildFresh ? [] : existing.additionalNotes ?? [],
+          additionalMedia: [
+            ...rebuiltExistingMediaParts,
+            ...uploadedAttachments.map((u) => ({
+              uri: u.uri,
+              mimeType: u.mimeType,
+              fileName: u.meta.fileName,
+              acousticSummary: u.meta.acousticSummary,
+            })),
+          ],
+          additionalContext: rebuildFresh
+            ? combinedNotes.join("\n")
+            : trimmedContext,
+          priorSummary: rebuildFresh ? "" : priorSummary,
           vehicle: existing.vehicle,
           context: existing.context,
           telemetry: existing.telemetry,
@@ -584,6 +736,7 @@ export function SonoCarApp({
         extraAttachments: nextExtras,
         additionalNotes: nextNotes,
         checkedSteps: [],
+        needsReanalyze: false,
       };
       setSessions(await saveSession(updatedSession));
       setAnalysis({ kind: "idle" });
@@ -757,6 +910,8 @@ export function SonoCarApp({
         report: diagJson.report,
         interactionId: diagJson.interactionId ?? null,
         modelUsed: diagJson.modelUsed ?? selectedModel,
+        checkedSteps: [],
+        needsReanalyze: false,
       };
       setSessions(await saveSession(finalSession));
       setAnalysis({ kind: "idle" });
@@ -1122,6 +1277,10 @@ export function SonoCarApp({
           onRelinkClipBlob={(clipId, file) =>
             handleRelinkClipBlob(activeSession.id, clipId, file)
           }
+          onRemoveAttachment={(attachmentId) =>
+            handleRemoveAttachment(activeSession.id, attachmentId)
+          }
+          onRemoveNote={(noteIdx) => handleRemoveNote(activeSession.id, noteIdx)}
         />
       )}
 

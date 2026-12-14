@@ -21,6 +21,7 @@ import {
   Send,
   Share2,
   Sparkles,
+  Trash2,
   Video,
   Wrench,
   X,
@@ -67,6 +68,7 @@ export interface ReportMediaClip {
   id: string;
   index: number;
   label: string;
+  source: "original" | "extra" | "chat";
   sourceBadge: string;
   fileName: string;
   isAudio: boolean;
@@ -91,6 +93,8 @@ export function ReportView({
   onToggleStep,
   onSendChat,
   onRelinkClipBlob,
+  onRemoveAttachment,
+  onRemoveNote,
 }: {
   session: DiagnosticSession;
   videoBlob: Blob | null;
@@ -110,6 +114,8 @@ export function ReportView({
   onToggleStep: (stepNumber: number) => void;
   onSendChat: (question: string, files: File[]) => void;
   onRelinkClipBlob?: (clipId: string, file: File) => void;
+  onRemoveAttachment?: (attachmentId: string) => void;
+  onRemoveNote?: (noteIndex: number) => void;
 }) {
   const carouselRef = useRef<HTMLDivElement | null>(null);
   const mediaRefs = useRef<Record<number, HTMLMediaElement | null>>({});
@@ -128,6 +134,7 @@ export function ReportView({
         id: session.id,
         index: 0,
         label: "Original",
+        source: "original",
         sourceBadge: audioOnly ? "ORIGINAL · AUDIO" : "ORIGINAL · VIDEO",
         fileName: session.fileName,
         isAudio: audioOnly,
@@ -143,6 +150,7 @@ export function ReportView({
         id: att.id,
         index: clips.length,
         label: `Clip ${idx + 2}`,
+        source: "extra",
         sourceBadge: isAttAudio ? "ADDED · AUDIO" : "ADDED · VIDEO",
         fileName: att.fileName,
         isAudio: isAttAudio,
@@ -162,6 +170,7 @@ export function ReportView({
           id: att.id,
           index: clips.length,
           label: `Chat ${chatClipNum}`,
+          source: "chat",
           sourceBadge: isAttAudio ? "CHAT · AUDIO" : "CHAT · VIDEO",
           fileName: att.fileName,
           isAudio: isAttAudio,
@@ -200,6 +209,20 @@ export function ReportView({
       carouselRef.current.scrollTo({ left: 0 });
     }
   }, [session.id]);
+
+  useEffect(() => {
+    const maxIdx = Math.max(0, mediaClips.length - 1);
+    if (selectedClipIdx > maxIdx) {
+      setSelectedClipIdx(maxIdx);
+      const container = carouselRef.current;
+      if (container) {
+        container.scrollTo({
+          left: maxIdx * container.clientWidth,
+          behavior: "smooth",
+        });
+      }
+    }
+  }, [mediaClips.length, selectedClipIdx]);
 
   const safeClipIdx = Math.min(selectedClipIdx, Math.max(0, mediaClips.length - 1));
   const activeClip = mediaClips[safeClipIdx] ?? mediaClips[0];
@@ -420,7 +443,31 @@ export function ReportView({
                 session={session}
                 onReanalyze={onReanalyze}
                 onRequestLiveCapture={onRequestLiveCapture}
+                onRemoveAttachment={onRemoveAttachment}
+                onRemoveNote={onRemoveNote}
               />
+            )}
+
+            {/* Prompt to re-analyze cleanly after removing clips or notes */}
+            {session.needsReanalyze && session.report && aiConfigured && (
+              <div className="glass-card-accent flex flex-wrap items-center justify-between gap-3 rounded-[18px] p-3.5">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold text-[#00E5FF]">
+                    Evidence removed — Re-Analyze Now
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+                    Re-analyze to refresh all tabs without the removed item(s).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onReanalyze("", [])}
+                  className="cyan-gradient-btn inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Re-Analyze Now
+                </button>
+              </div>
             )}
 
             {/* Segmented Pill Tabs */}
@@ -472,6 +519,7 @@ export function ReportView({
                 }
               }}
               onRelinkClipBlob={onRelinkClipBlob}
+              onRemoveAttachment={onRemoveAttachment}
             />
 
             {/* AI Timeline Chips */}
@@ -889,6 +937,7 @@ function MediaClipsCarousel({
   onScrollSettled,
   onTimeUpdateMs,
   onRelinkClipBlob,
+  onRemoveAttachment,
 }: {
   mediaClips: ReportMediaClip[];
   clipUrls: Record<string, string>;
@@ -899,6 +948,7 @@ function MediaClipsCarousel({
   onScrollSettled: (idx: number) => void;
   onTimeUpdateMs: (idx: number, ms: number) => void;
   onRelinkClipBlob?: (clipId: string, file: File) => void;
+  onRemoveAttachment?: (attachmentId: string) => void;
 }) {
   const scrollTimerRef = useRef<number | null>(null);
   const relinkInputRef = useRef<HTMLInputElement | null>(null);
@@ -1003,11 +1053,23 @@ function MediaClipsCarousel({
                         <p className="text-[10.5px] font-bold tracking-[0.1em] text-[#00E5FF]">
                           {clip.sourceBadge}
                         </p>
-                        {mediaClips.length > 1 && (
-                          <span className="text-[10.5px] font-semibold text-[#64748B]">
-                            {idx + 1} / {mediaClips.length}
-                          </span>
-                        )}
+                        <div className="flex items-center gap-2">
+                          {mediaClips.length > 1 && (
+                            <span className="text-[10.5px] font-semibold text-[#64748B]">
+                              {idx + 1} / {mediaClips.length}
+                            </span>
+                          )}
+                          {clip.source !== "original" && onRemoveAttachment && (
+                            <button
+                              type="button"
+                              aria-label={`Remove ${clip.fileName}`}
+                              onClick={() => onRemoveAttachment(clip.id)}
+                              className="rounded-lg p-1 text-[#64748B] transition hover:bg-[#F43F5E]/15 hover:text-[#F43F5E]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <p className="truncate text-xs font-medium text-[#94A3B8]">
                         {clip.fileName}
@@ -1059,11 +1121,23 @@ function MediaClipsCarousel({
                         {clip.fileName}
                       </span>
                     </div>
-                    {mediaClips.length > 1 && (
-                      <span className="shrink-0 text-[10.5px] font-semibold text-[#64748B]">
-                        {idx + 1} / {mediaClips.length}
-                      </span>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {mediaClips.length > 1 && (
+                        <span className="shrink-0 text-[10.5px] font-semibold text-[#64748B]">
+                          {idx + 1} / {mediaClips.length}
+                        </span>
+                      )}
+                      {clip.source !== "original" && onRemoveAttachment && (
+                        <button
+                          type="button"
+                          aria-label={`Remove ${clip.fileName}`}
+                          onClick={() => onRemoveAttachment(clip.id)}
+                          className="rounded-lg p-1 text-[#64748B] transition hover:bg-[#F43F5E]/15 hover:text-[#F43F5E]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                   {url ? (
                     <video
@@ -1293,6 +1367,8 @@ function RefineDiagnosisCard({
   session,
   onReanalyze,
   onRequestLiveCapture,
+  onRemoveAttachment,
+  onRemoveNote,
 }: {
   session: DiagnosticSession;
   onReanalyze: (additionalContext: string, files: File[]) => void;
@@ -1300,6 +1376,8 @@ function RefineDiagnosisCard({
     mode: "video" | "audio",
     onFile: (file: File) => void
   ) => void;
+  onRemoveAttachment?: (attachmentId: string) => void;
+  onRemoveNote?: (noteIndex: number) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [extraNotes, setExtraNotes] = useState("");
@@ -1312,7 +1390,9 @@ function RefineDiagnosisCard({
   );
 
   const handleSubmit = () => {
-    if (!extraNotes.trim() && queuedFiles.length === 0) return;
+    if (!extraNotes.trim() && queuedFiles.length === 0 && !session.needsReanalyze) {
+      return;
+    }
     onReanalyze(extraNotes.trim(), queuedFiles);
     setExtraNotes("");
     setQueuedFiles([]);
@@ -1336,7 +1416,7 @@ function RefineDiagnosisCard({
             </p>
             <p className="text-[11px] text-[#94A3B8]">
               {summaryText
-                ? `${summaryText} · Tap to add more`
+                ? `${summaryText} · Tap to add or remove`
                 : "Upload another angle, cold-start audio, or test results"}
             </p>
           </div>
@@ -1355,7 +1435,7 @@ function RefineDiagnosisCard({
               {session.extraAttachments?.map((att) => (
                 <span
                   key={att.id}
-                  className="inline-flex items-center gap-1 rounded-full border border-[#1E2B3E] bg-[#151E2E] px-2.5 py-0.5 text-[10.5px] text-[#94A3B8]"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#1E2B3E] bg-[#151E2E] px-2.5 py-0.5 text-[10.5px] text-[#94A3B8]"
                 >
                   {isAudioMimeType(att.mimeType, att.fileName) ? (
                     <Mic className="h-3 w-3 text-[#00E5FF]" />
@@ -1363,6 +1443,16 @@ function RefineDiagnosisCard({
                     <Video className="h-3 w-3 text-[#38BDF8]" />
                   )}
                   <span className="max-w-[140px] truncate">{att.fileName}</span>
+                  {onRemoveAttachment && (
+                    <button
+                      type="button"
+                      aria-label={`Remove ${att.fileName}`}
+                      onClick={() => onRemoveAttachment(att.id)}
+                      className="text-[#64748B] transition hover:text-[#F43F5E]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
                 </span>
               ))}
             </div>
@@ -1373,10 +1463,24 @@ function RefineDiagnosisCard({
               {session.additionalNotes?.map((note, idx) => (
                 <div
                   key={`${idx}-${note.slice(0, 16)}`}
-                  className="rounded-xl border border-[#1E2B3E] bg-[#151E2E]/60 px-2.5 py-1.5 text-[11px] text-[#94A3B8]"
+                  className="flex items-start justify-between gap-2 rounded-xl border border-[#1E2B3E] bg-[#151E2E]/60 px-2.5 py-1.5 text-[11px] text-[#94A3B8]"
                 >
-                  <span className="font-semibold text-[#00E5FF]">Note {idx + 1}: </span>
-                  {note}
+                  <div className="min-w-0 flex-1">
+                    <span className="font-semibold text-[#00E5FF]">
+                      Note {idx + 1}:{" "}
+                    </span>
+                    {note}
+                  </div>
+                  {onRemoveNote && (
+                    <button
+                      type="button"
+                      aria-label={`Remove note ${idx + 1}`}
+                      onClick={() => onRemoveNote(idx)}
+                      className="shrink-0 pt-0.5 text-[#64748B] transition hover:text-[#F43F5E]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -1473,12 +1577,14 @@ function RefineDiagnosisCard({
 
           <button
             type="button"
-            disabled={!extraNotes.trim() && queuedFiles.length === 0}
+            disabled={!extraNotes.trim() && queuedFiles.length === 0 && !session.needsReanalyze}
             onClick={handleSubmit}
             className="cyan-gradient-btn flex h-10 w-full items-center justify-center gap-1.5 rounded-xl text-xs font-bold disabled:opacity-45"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Re-Analyze with New Evidence
+            {session.needsReanalyze && !extraNotes.trim() && queuedFiles.length === 0
+              ? "Re-Analyze with Updated Evidence"
+              : "Re-Analyze with New Evidence"}
           </button>
         </div>
       )}
