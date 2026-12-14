@@ -95,6 +95,7 @@ export type DrivingCondition =
   | "TURNING"
   | "OVER_BUMPS"
   | "AC_ON"
+  | "UPHILL_LOAD"
   | "CONSTANT";
 
 export const DRIVING_CONDITIONS: { id: DrivingCondition; label: string }[] = [
@@ -106,6 +107,7 @@ export const DRIVING_CONDITIONS: { id: DrivingCondition; label: string }[] = [
   { id: "TURNING", label: "Turning" },
   { id: "OVER_BUMPS", label: "Over Bumps" },
   { id: "AC_ON", label: "A/C On" },
+  { id: "UPHILL_LOAD", label: "Going Uphill / Load" },
   { id: "CONSTANT", label: "Constant" },
 ];
 
@@ -113,6 +115,7 @@ export interface CaptureContext {
   zone: RecordingZone;
   conditions: DrivingCondition[];
   notes: string;
+  windFilterEnabled?: boolean;
 }
 
 export interface PeakAcousticEvent {
@@ -140,6 +143,8 @@ export interface AcousticTelemetry {
   spectrumBands: number[];
   peakEvents: PeakAcousticEvent[];
   localAcousticHints: string[];
+  windFilterApplied?: boolean;
+  windClippingDetected?: boolean;
 }
 
 export type UrgencyLevel =

@@ -1,6 +1,7 @@
 package com.sonocar.app.ui.screens
 
 import android.graphics.BitmapFactory
+import android.media.MediaPlayer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,8 +25,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -35,10 +41,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,9 +58,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.sonocar.app.audio.AudioAnalyzer
+import com.sonocar.app.audio.AudioQualityReport
+import com.sonocar.app.audio.AudioWindFilter
+import com.sonocar.app.audio.WindSeverity
 import com.sonocar.app.model.CaptureContext
 import com.sonocar.app.model.DiagnosticSession
 import com.sonocar.app.model.DrivingCondition
@@ -61,15 +75,30 @@ import com.sonocar.app.ui.components.GlassCard
 import com.sonocar.app.ui.components.SectionEyebrow
 import com.sonocar.app.ui.components.SleekTextFieldColors
 import com.sonocar.app.ui.components.formatSeconds
+import com.sonocar.app.ui.theme.AmberCaution
+import com.sonocar.app.ui.theme.CrimsonDanger
 import com.sonocar.app.ui.theme.CyanPrimary
 import com.sonocar.app.ui.theme.ElectricBlue
+import com.sonocar.app.ui.theme.EmeraldSafe
 import com.sonocar.app.ui.theme.GlassSurfaceElevated
 import com.sonocar.app.ui.theme.HairlineBorder
 import com.sonocar.app.ui.theme.TextMuted
 import com.sonocar.app.ui.theme.TextPrimary
 import com.sonocar.app.ui.theme.TextSecondary
 import com.sonocar.app.ui.theme.VoidBlack
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+
+private sealed interface AudioPreviewState {
+    data object Loading : AudioPreviewState
+    data object NoAudio : AudioPreviewState
+    data class Ready(
+        val quality: AudioQualityReport,
+        val origWavFile: File,
+        val filtWavFile: File
+    ) : AudioPreviewState
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -89,9 +118,78 @@ fun ContextSetupScreen(
     var selectedZone by remember(session.id) { mutableStateOf(session.context.zone) }
     var selectedConditions by remember(session.id) { mutableStateOf(session.context.conditions.toSet()) }
     var notes by remember(session.id) { mutableStateOf(session.context.notes) }
+    var windFilterEnabled by remember(session.id) { mutableStateOf(session.context.windFilterEnabled) }
+
+    val androidContext = LocalContext.current
+    var previewState by remember(session.id) { mutableStateOf<AudioPreviewState>(AudioPreviewState.Loading) }
+    var playingMode by remember(session.id) { mutableStateOf<String?>(null) }
+    val activePlayer = remember(session.id) { arrayOfNulls<MediaPlayer>(1) }
+
+    fun stopPreviewPlayback() {
+        runCatching {
+            activePlayer[0]?.apply {
+                if (isPlaying) stop()
+                release()
+            }
+        }
+        activePlayer[0] = null
+        playingMode = null
+    }
+
+    fun togglePreviewPlayback(mode: String, file: File) {
+        if (playingMode == mode) {
+            stopPreviewPlayback()
+            return
+        }
+        stopPreviewPlayback()
+        runCatching {
+            val player = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                prepare()
+                setOnCompletionListener {
+                    runCatching { it.release() }
+                    if (activePlayer[0] === it) {
+                        activePlayer[0] = null
+                        playingMode = null
+                    }
+                }
+                start()
+            }
+            activePlayer[0] = player
+            playingMode = mode
+        }.onFailure {
+            stopPreviewPlayback()
+        }
+    }
 
     val videoFile = remember(session.videoFilePath) { File(session.videoFilePath) }
     val durationMs = remember(session.videoFilePath) { AudioAnalyzer.extractDurationMs(videoFile) }
+
+    LaunchedEffect(session.id, session.videoFilePath) {
+        previewState = AudioPreviewState.Loading
+        val computed = withContext(Dispatchers.Default) {
+            val pcm = AudioAnalyzer.extractMonoPcm(videoFile)
+            if (pcm.samples.isEmpty()) {
+                return@withContext AudioPreviewState.NoAudio
+            }
+            val quality = AudioWindFilter.assessAudioQuality(pcm.samples, pcm.sampleRateHz)
+            val filtered = AudioWindFilter.applyRoadWindFilter(pcm.samples, pcm.sampleRateHz)
+            val origFile = File(androidContext.cacheDir, "preview_orig_${session.id}.wav")
+            val filtFile = File(androidContext.cacheDir, "preview_filt_${session.id}.wav")
+            origFile.writeBytes(AudioWindFilter.encodeMonoWav16(pcm.samples, pcm.sampleRateHz))
+            filtFile.writeBytes(AudioWindFilter.encodeMonoWav16(filtered, pcm.sampleRateHz))
+            AudioPreviewState.Ready(quality = quality, origWavFile = origFile, filtWavFile = filtFile)
+        }
+        previewState = computed
+    }
+
+    DisposableEffect(session.id) {
+        onDispose {
+            stopPreviewPlayback()
+            runCatching { File(androidContext.cacheDir, "preview_orig_${session.id}.wav").delete() }
+            runCatching { File(androidContext.cacheDir, "preview_filt_${session.id}.wav").delete() }
+        }
+    }
     val fileMb = remember(session.videoFilePath) {
         if (videoFile.exists()) String.format("%.1f MB", videoFile.length() / (1024.0 * 1024.0)) else "--"
     }
@@ -165,6 +263,212 @@ fun ContextSetupScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
+                    }
+                }
+            }
+
+            GlassCard {
+                SectionEyebrow("AUDIO ISOLATION & PREVIEW")
+                Spacer(Modifier.height(10.dp))
+
+                when (val st = previewState) {
+                    AudioPreviewState.Loading -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = CyanPrimary
+                            )
+                            Text(
+                                text = "Checking clip for wind buffeting & preparing A/B preview...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+
+                    AudioPreviewState.NoAudio -> {
+                        Text(
+                            text = "No local audio track decoded from this clip. Road / Wind Noise Filter is unavailable.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted
+                        )
+                    }
+
+                    is AudioPreviewState.Ready -> {
+                        val q = st.quality
+                        when (q.severity) {
+                            WindSeverity.SEVERE -> {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(CrimsonDanger.copy(alpha = 0.14f))
+                                        .border(1.dp, CrimsonDanger.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = CrimsonDanger, modifier = Modifier.size(18.dp))
+                                    Column {
+                                        Text(
+                                            text = q.warningTitle ?: "Heavy Wind / Clipping Detected",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = CrimsonDanger
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = q.warningMessage.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextPrimary
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                            }
+
+                            WindSeverity.MODERATE -> {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(AmberCaution.copy(alpha = 0.12f))
+                                        .border(1.dp, AmberCaution.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = AmberCaution, modifier = Modifier.size(18.dp))
+                                    Column {
+                                        Text(
+                                            text = q.warningTitle ?: "Noticeable Road / Wind Rumble",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AmberCaution
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = q.warningMessage.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextPrimary
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                            }
+
+                            WindSeverity.CLEAN -> {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(EmeraldSafe.copy(alpha = 0.10f))
+                                        .border(1.dp, EmeraldSafe.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = EmeraldSafe, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "Clean mic signal — filter is optional",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = EmeraldSafe
+                                    )
+                                }
+                                Spacer(Modifier.height(10.dp))
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = "Road / Wind Noise Filter",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "Cuts wind & tire roar (<160 Hz) + steady road hiss to isolate rattles, squeals, whines, and knocks. Leave off for deep low-end drones.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = windFilterEnabled,
+                                onCheckedChange = { windFilterEnabled = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = VoidBlack,
+                                    checkedTrackColor = CyanPrimary,
+                                    uncheckedThumbColor = TextSecondary,
+                                    uncheckedTrackColor = GlassSurfaceElevated,
+                                    uncheckedBorderColor = HairlineBorder
+                                )
+                            )
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            val origPlaying = playingMode == "orig"
+                            val filtPlaying = playingMode == "filt"
+                            OutlinedButton(
+                                onClick = { togglePreviewPlayback("orig", st.origWavFile) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (origPlaying) ElectricBlue else HairlineBorder
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = if (origPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = if (origPlaying) ElectricBlue else TextPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (origPlaying) "Stop Original" else "Play Original",
+                                    color = if (origPlaying) ElectricBlue else TextPrimary,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { togglePreviewPlayback("filt", st.filtWavFile) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (filtPlaying || windFilterEnabled) CyanPrimary else HairlineBorder
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = if (filtPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = if (filtPlaying || windFilterEnabled) CyanPrimary else TextPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (filtPlaying) "Stop Filtered" else "Play Filtered",
+                                    color = if (filtPlaying || windFilterEnabled) CyanPrimary else TextPrimary,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -303,14 +607,18 @@ fun ContextSetupScreen(
             val captureContext = CaptureContext(
                 zone = selectedZone,
                 conditions = selectedConditions.toList(),
-                notes = notes
+                notes = notes,
+                windFilterEnabled = windFilterEnabled && previewState is AudioPreviewState.Ready
             )
 
             if (hasApiKey) {
                 CyanGradientButton(
                     text = "Analyze Audio & Video",
                     icon = Icons.Rounded.AutoAwesome,
-                    onClick = { onStartAnalysis(vehicle, captureContext, true) }
+                    onClick = {
+                        stopPreviewPlayback()
+                        onStartAnalysis(vehicle, captureContext, true)
+                    }
                 )
             } else {
                 Column(
@@ -336,7 +644,10 @@ fun ContextSetupScreen(
                     )
                 }
                 OutlinedButton(
-                    onClick = { onStartAnalysis(vehicle, captureContext, false) },
+                    onClick = {
+                        stopPreviewPlayback()
+                        onStartAnalysis(vehicle, captureContext, false)
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp),

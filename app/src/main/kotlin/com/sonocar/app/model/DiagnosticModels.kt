@@ -74,6 +74,7 @@ enum class DrivingCondition(val label: String) {
     TURNING("Turning"),
     OVER_BUMPS("Over Bumps"),
     AC_ON("A/C On"),
+    UPHILL_LOAD("Going Uphill / Load"),
     CONSTANT("Constant")
 }
 
@@ -81,7 +82,8 @@ enum class DrivingCondition(val label: String) {
 data class CaptureContext(
     val zone: RecordingZone = RecordingZone.ENGINE_BAY,
     val conditions: List<DrivingCondition> = emptyList(),
-    val notes: String = ""
+    val notes: String = "",
+    val windFilterEnabled: Boolean = false
 )
 
 @Serializable
@@ -110,7 +112,9 @@ data class AcousticTelemetry(
     val waveformEnvelope: List<Float> = emptyList(),
     val spectrumBands: List<Float> = emptyList(),
     val peakEvents: List<PeakAcousticEvent> = emptyList(),
-    val localAcousticHints: List<String> = emptyList()
+    val localAcousticHints: List<String> = emptyList(),
+    val windFilterApplied: Boolean = false,
+    val windClippingDetected: Boolean = false
 )
 
 @Serializable
@@ -181,6 +185,7 @@ data class DiagnosticSession(
     val id: String,
     val createdAtMs: Long,
     val videoFilePath: String,
+    val filteredAudioPath: String? = null,
     val thumbnailPath: String? = null,
     val vehicle: VehicleProfile = VehicleProfile(),
     val context: CaptureContext = CaptureContext(),

@@ -15,6 +15,7 @@ class SessionRepository(context: Context) {
     private val sessionsFile = File(filesDir, "sessions.json")
     private val recordingsDir = File(filesDir, "recordings").apply { mkdirs() }
     private val thumbnailsDir = File(filesDir, "thumbnails").apply { mkdirs() }
+    private val filteredAudioDir = File(filesDir, "filtered_audio").apply { mkdirs() }
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -47,6 +48,7 @@ class SessionRepository(context: Context) {
         val target = existing.firstOrNull { it.id == sessionId }
         if (target != null) {
             runCatching { File(target.videoFilePath).delete() }
+            target.filteredAudioPath?.let { path -> runCatching { File(path).delete() } }
             target.thumbnailPath?.let { path -> runCatching { File(path).delete() } }
         }
         val remaining = existing.filterNot { it.id == sessionId }
@@ -62,6 +64,11 @@ class SessionRepository(context: Context) {
     fun createThumbnailFile(sessionId: String): File {
         thumbnailsDir.mkdirs()
         return File(thumbnailsDir, "$sessionId.jpg")
+    }
+
+    fun createFilteredAudioFile(sessionId: String): File {
+        filteredAudioDir.mkdirs()
+        return File(filteredAudioDir, "$sessionId.wav")
     }
 
     fun importVideoUri(contentResolver: ContentResolver, uri: Uri, sessionId: String): File {

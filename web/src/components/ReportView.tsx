@@ -606,6 +606,20 @@ function AcousticTabContent({
 }) {
   return (
     <div className="space-y-3">
+      {(telemetry.windFilterApplied || telemetry.windClippingDetected) && (
+        <div className="flex flex-wrap gap-2">
+          {telemetry.windFilterApplied && (
+            <span className="inline-flex items-center rounded-full border border-[#00E5FF]/45 bg-[#00E5FF]/15 px-2.5 py-1 text-[11px] font-bold text-[#00E5FF]">
+              Road / Wind Filter Applied
+            </span>
+          )}
+          {telemetry.windClippingDetected && (
+            <span className="inline-flex items-center rounded-full border border-[#FBBF24]/45 bg-[#FBBF24]/15 px-2.5 py-1 text-[11px] font-bold text-[#FBBF24]">
+              Wind Clipping Detected
+            </span>
+          )}
+        </div>
+      )}
       <WaveformTimeline
         envelope={telemetry.waveformEnvelope}
         peakEvents={telemetry.peakEvents}

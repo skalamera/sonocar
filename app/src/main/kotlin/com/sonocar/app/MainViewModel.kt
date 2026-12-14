@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sonocar.app.audio.AudioAnalyzer
+import com.sonocar.app.audio.AudioWindFilter
+import com.sonocar.app.audio.FftMath
+import com.sonocar.app.audio.WindSeverity
 import com.sonocar.app.data.SessionRepository
 import com.sonocar.app.data.SettingsRepository
 import com.sonocar.app.model.CaptureContext
@@ -163,10 +166,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val thumbPath = baseSession.thumbnailPath
                     ?: AudioAnalyzer.extractThumbnail(videoFile, sessionRepo.createThumbnailFile(sessionId))
-                val telemetry = AudioAnalyzer.analyzeVideoAudio(videoFile)
+                val pcm = AudioAnalyzer.extractMonoPcm(videoFile)
+                val quality = AudioWindFilter.assessAudioQuality(pcm.samples, pcm.sampleRateHz)
+                val windClipped = quality.severity == WindSeverity.SEVERE
+
+                var filteredFile: File? = null
+                val telemetry = if (context.windFilterEnabled && pcm.samples.isNotEmpty()) {
+                    _analysisState.value = AnalysisProgressState.Running(
+                        sessionId = sessionId,
+                        stepIndex = 1,
+                        message = "Isolating mechanical audio & removing road/wind noise..."
+                    )
+                    val filteredSamples = AudioWindFilter.applyRoadWindFilter(pcm.samples, pcm.sampleRateHz)
+                    val outWav = sessionRepo.createFilteredAudioFile(sessionId)
+                    outWav.writeBytes(AudioWindFilter.encodeMonoWav16(filteredSamples, pcm.sampleRateHz))
+                    filteredFile = outWav
+                    FftMath.analyzePcm(filteredSamples, pcm.sampleRateHz).copy(
+                        windFilterApplied = true,
+                        windClippingDetected = windClipped
+                    )
+                } else {
+                    FftMath.analyzePcm(pcm.samples, pcm.sampleRateHz).copy(
+                        windFilterApplied = false,
+                        windClippingDetected = windClipped
+                    )
+                }
 
                 val withTelemetry = baseSession.copy(
                     thumbnailPath = thumbPath,
+                    filteredAudioPath = filteredFile?.absolutePath,
                     telemetry = telemetry
                 )
                 _sessions.value = sessionRepo.upsertSession(withTelemetry)
@@ -196,6 +224,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 )
 
+                val uploadedFilteredAudio = if (filteredFile != null && filteredFile.exists()) {
+                    _analysisState.value = AnalysisProgressState.Running(
+                        sessionId = sessionId,
+                        stepIndex = 2,
+                        message = "Uploading filtered audio track..."
+                    )
+                    geminiClient.uploadVideoAndAwaitActive(
+                        videoFile = filteredFile,
+                        apiKey = apiKey,
+                        onStage = { stageMsg ->
+                            val step = if (stageMsg.contains("Processing", ignoreCase = true)) 3 else 2
+                            _analysisState.value = AnalysisProgressState.Running(
+                                sessionId = sessionId,
+                                stepIndex = step,
+                                message = "Filtered audio: $stageMsg"
+                            )
+                        },
+                        mimeTypeOverride = "audio/wav"
+                    )
+                } else {
+                    null
+                }
+
                 val model = settingsRepo.getSelectedModel()
                 _analysisState.value = AnalysisProgressState.Running(
                     sessionId = sessionId,
@@ -209,7 +260,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     context = context,
                     telemetry = telemetry,
                     apiKey = apiKey,
-                    model = model
+                    model = model,
+                    filteredAudioFile = uploadedFilteredAudio
                 )
 
                 val finalSession = (getSession(sessionId) ?: withTelemetry).copy(

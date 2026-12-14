@@ -699,6 +699,7 @@ private fun CostStat(title: String, value: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AcousticSectionContent(
     telemetry: AcousticTelemetry,
@@ -707,6 +708,45 @@ private fun AcousticSectionContent(
     onSeekSeconds: (Double) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (telemetry.windFilterApplied || telemetry.windClippingDetected) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (telemetry.windFilterApplied) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(CyanPrimary.copy(alpha = 0.14f))
+                            .border(1.dp, CyanPrimary.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "Road / Wind Filter Applied",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = CyanPrimary
+                        )
+                    }
+                }
+                if (telemetry.windClippingDetected) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(AmberCaution.copy(alpha = 0.14f))
+                            .border(1.dp, AmberCaution.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "Wind Clipping Detected",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = AmberCaution
+                        )
+                    }
+                }
+            }
+        }
         WaveformTimelineCanvas(
             envelope = telemetry.waveformEnvelope,
             peakEvents = telemetry.peakEvents,

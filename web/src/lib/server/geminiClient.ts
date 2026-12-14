@@ -137,6 +137,8 @@ export async function getGeminiFileStatus(fileName: string): Promise<{
 export async function diagnoseVideo(params: {
   fileUri: string;
   mimeType: string;
+  filteredAudioUri?: string;
+  filteredAudioMimeType?: string;
   vehicle: VehicleProfile;
   context: CaptureContext;
   telemetry: AcousticTelemetry;
@@ -177,6 +179,15 @@ export async function diagnoseVideo(params: {
       ? `Rhythmic at ${params.telemetry.estimatedPulseHz} Hz (~${Math.round(params.telemetry.estimatedBpm ?? 0)} BPM)`
       : "Non-periodic / continuous";
 
+  const hasFilteredAudio = Boolean(params.filteredAudioUri);
+  const preProcessNote =
+    params.telemetry.windFilterApplied || hasFilteredAudio
+      ? `\nAUDIO PRE-PROCESSING:\n- A 4th-order 160 Hz high-pass + spectral road-floor noise reduction filter was applied to isolate mechanical sounds from wind and tire roar.\n- An isolated filtered \`audio/wav\` track is attached alongside the video: inspect the video visually and prioritize the attached filtered audio track when diagnosing mechanical rattles, squeals, whines, ticks, or knocks (only cross-check the raw video audio if checking for deep sub-160 Hz drone/thuds).`
+      : "";
+  const clippingNote = params.telemetry.windClippingDetected
+    ? `\n- Microphone Warning: Heavy wind buffeting / clipping was detected in the raw recording; be candid about intervals where mechanical audio may be masked.`
+    : "";
+
   const prompt = `Analyze BOTH the video frames AND the audio track of this automotive recording to pinpoint the car noise and its likely root cause.
 
 VEHICLE CONTEXT:
@@ -194,7 +205,7 @@ ON-DEVICE MEASURED ACOUSTIC TELEMETRY (use as quantitative evidence alongside wh
 - Energy Distribution: Low (20-250 Hz) ${Math.round(params.telemetry.lowBandRatio * 100)}%, Mid (250-2000 Hz) ${Math.round(params.telemetry.midBandRatio * 100)}%, High (2-10 kHz) ${Math.round(params.telemetry.highBandRatio * 100)}%
 - Temporal Cadence: ${cadenceText}
 - Acoustic Character: ${params.telemetry.acousticCharacter}
-- Notable Peak Timestamps: ${peakEventsText}
+- Notable Peak Timestamps: ${peakEventsText}${preProcessNote}${clippingNote}
 
 INSTRUCTIONS:
 1. Listen closely to the audio track: identify pitch, tonal vs broadband vs metallic impulse character, cadence, and whether the sound changes with RPM, camera movement, or steering/braking.
@@ -219,6 +230,15 @@ INSTRUCTIONS:
           uri: params.fileUri,
           mime_type: params.mimeType,
         },
+        ...(params.filteredAudioUri
+          ? [
+              {
+                type: "audio",
+                uri: params.filteredAudioUri,
+                mime_type: params.filteredAudioMimeType || "audio/wav",
+              },
+            ]
+          : []),
         {
           type: "text",
           text: prompt,

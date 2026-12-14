@@ -23,6 +23,8 @@ export async function POST(req: Request) {
     const body = (await req.json()) as {
       fileUri?: string;
       mimeType?: string;
+      filteredAudioUri?: string;
+      filteredAudioMimeType?: string;
       vehicle?: VehicleProfile;
       context?: CaptureContext;
       telemetry?: AcousticTelemetry;
@@ -39,6 +41,8 @@ export async function POST(req: Request) {
     const result = await diagnoseVideo({
       fileUri: body.fileUri,
       mimeType: body.mimeType || "video/mp4",
+      filteredAudioUri: body.filteredAudioUri,
+      filteredAudioMimeType: body.filteredAudioMimeType,
       vehicle: body.vehicle,
       context: body.context,
       telemetry: body.telemetry,

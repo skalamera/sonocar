@@ -1,5 +1,6 @@
 import type { AcousticTelemetry } from "@/lib/models";
 import { analyzePcm } from "@/lib/audio/fft";
+import { applyRoadWindFilter, assessAudioQuality } from "@/lib/audio/windFilter";
 
 const MAX_ANALYZE_SECONDS = 60;
 
@@ -82,11 +83,11 @@ export async function extractVideoMetadataAndThumbnail(
   }
 }
 
-export async function analyzeVideoAudioInBrowser(
+export async function extractMonoPcmInBrowser(
   file: Blob
-): Promise<AcousticTelemetry> {
+): Promise<{ samples: Float32Array; sampleRateHz: number }> {
   if (typeof window === "undefined") {
-    return analyzePcm(new Float32Array(0), 44100);
+    return { samples: new Float32Array(0), sampleRateHz: 44100 };
   }
 
   const AudioCtx =
@@ -95,7 +96,7 @@ export async function analyzeVideoAudioInBrowser(
       .webkitAudioContext;
 
   if (!AudioCtx) {
-    return analyzePcm(new Float32Array(0), 44100);
+    return { samples: new Float32Array(0), sampleRateHz: 44100 };
   }
 
   const ctx = new AudioCtx();
@@ -118,10 +119,30 @@ export async function analyzeVideoAudioInBrowser(
       }
     }
 
-    return analyzePcm(mono, sampleRate);
+    return { samples: mono, sampleRateHz: sampleRate };
   } catch {
-    return analyzePcm(new Float32Array(0), 44100);
+    return { samples: new Float32Array(0), sampleRateHz: 44100 };
   } finally {
     await ctx.close().catch(() => {});
   }
+}
+
+export async function analyzeVideoAudioInBrowser(
+  file: Blob,
+  applyWindFilter = false
+): Promise<AcousticTelemetry> {
+  const { samples, sampleRateHz } = await extractMonoPcmInBrowser(file);
+  if (samples.length === 0) {
+    return analyzePcm(samples, sampleRateHz);
+  }
+  const quality = assessAudioQuality(samples, sampleRateHz);
+  const target = applyWindFilter
+    ? applyRoadWindFilter(samples, sampleRateHz)
+    : samples;
+  const telemetry = analyzePcm(target, sampleRateHz);
+  return {
+    ...telemetry,
+    windFilterApplied: applyWindFilter,
+    windClippingDetected: quality.severity === "SEVERE",
+  };
 }

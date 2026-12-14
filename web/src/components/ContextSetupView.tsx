@@ -1,7 +1,17 @@
 "use client";
 
-import { useState } from "react";
-import { ArrowLeft, AudioWaveform, Sparkles, Video } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  AudioWaveform,
+  CheckCircle2,
+  Loader2,
+  Play,
+  Sparkles,
+  Square,
+  Video,
+} from "lucide-react";
 import {
   DRIVING_CONDITIONS,
   RECORDING_ZONES,
@@ -11,16 +21,35 @@ import {
   type RecordingZone,
   type VehicleProfile,
 } from "@/lib/models";
+import { extractMonoPcmInBrowser } from "@/lib/audio/videoAnalyzer";
+import {
+  applyRoadWindFilter,
+  assessAudioQuality,
+  encodeMonoWav16,
+  type AudioQualityReport,
+} from "@/lib/audio/windFilter";
 import { formatSeconds } from "@/components/AcousticVisualizers";
+
+type PreviewState =
+  | { status: "loading" }
+  | { status: "no_audio" }
+  | {
+      status: "ready";
+      quality: AudioQualityReport;
+      origUrl: string;
+      filtUrl: string;
+    };
 
 export function ContextSetupView({
   session,
+  videoBlob,
   durationMs,
   aiConfigured,
   onBack,
   onStartAnalysis,
 }: {
   session: DiagnosticSession;
+  videoBlob: Blob | null;
   durationMs: number;
   aiConfigured: boolean;
   onBack: () => void;
@@ -35,6 +64,14 @@ export function ContextSetupView({
     session.context.conditions
   );
   const [notes, setNotes] = useState(session.context.notes);
+  const [windFilterEnabled, setWindFilterEnabled] = useState<boolean>(
+    Boolean(session.context.windFilterEnabled)
+  );
+  const [previewState, setPreviewState] = useState<PreviewState>({
+    status: "loading",
+  });
+  const [playingMode, setPlayingMode] = useState<"orig" | "filt" | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const [year, setYear] = useState(session.vehicle.year);
   const [make, setMake] = useState(session.vehicle.make);
@@ -44,6 +81,96 @@ export function ContextSetupView({
 
   const sizeMb = (session.fileSizeBytes / (1024 * 1024)).toFixed(1);
 
+  const stopPreviewPlayback = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+      audioRef.current = null;
+    }
+    setPlayingMode(null);
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    let origUrlToRevoke: string | null = null;
+    let filtUrlToRevoke: string | null = null;
+
+    stopPreviewPlayback();
+
+    if (!videoBlob || videoBlob.size === 0) {
+      setPreviewState({ status: "no_audio" });
+      return;
+    }
+
+    setPreviewState({ status: "loading" });
+
+    (async () => {
+      const pcm = await extractMonoPcmInBrowser(videoBlob);
+      if (cancelled) return;
+      if (pcm.samples.length === 0) {
+        setPreviewState({ status: "no_audio" });
+        return;
+      }
+
+      const quality = assessAudioQuality(pcm.samples, pcm.sampleRateHz);
+      const filtered = applyRoadWindFilter(pcm.samples, pcm.sampleRateHz);
+
+      const origBytes = encodeMonoWav16(pcm.samples, pcm.sampleRateHz);
+      const filtBytes = encodeMonoWav16(filtered, pcm.sampleRateHz);
+      const origBlob = new Blob([origBytes.buffer as ArrayBuffer], {
+        type: "audio/wav",
+      });
+      const filtBlob = new Blob([filtBytes.buffer as ArrayBuffer], {
+        type: "audio/wav",
+      });
+
+      origUrlToRevoke = URL.createObjectURL(origBlob);
+      filtUrlToRevoke = URL.createObjectURL(filtBlob);
+
+      if (cancelled) {
+        URL.revokeObjectURL(origUrlToRevoke);
+        URL.revokeObjectURL(filtUrlToRevoke);
+        return;
+      }
+
+      setPreviewState({
+        status: "ready",
+        quality,
+        origUrl: origUrlToRevoke,
+        filtUrl: filtUrlToRevoke,
+      });
+    })();
+
+    return () => {
+      cancelled = true;
+      stopPreviewPlayback();
+      if (origUrlToRevoke) URL.revokeObjectURL(origUrlToRevoke);
+      if (filtUrlToRevoke) URL.revokeObjectURL(filtUrlToRevoke);
+    };
+  }, [videoBlob]);
+
+  const togglePreviewPlayback = (mode: "orig" | "filt", url: string) => {
+    if (playingMode === mode) {
+      stopPreviewPlayback();
+      return;
+    }
+    stopPreviewPlayback();
+    const audio = new Audio(url);
+    audio.onended = () => {
+      setPlayingMode(null);
+      if (audioRef.current === audio) audioRef.current = null;
+    };
+    audio.onerror = () => {
+      setPlayingMode(null);
+      if (audioRef.current === audio) audioRef.current = null;
+    };
+    audioRef.current = audio;
+    setPlayingMode(mode);
+    audio.play().catch(() => {
+      stopPreviewPlayback();
+    });
+  };
+
   const toggleCondition = (id: DrivingCondition) => {
     setConditions((prev) =>
       prev.includes(id) ? prev.filter((c) => c !== id) : [...prev, id]
@@ -51,9 +178,16 @@ export function ContextSetupView({
   };
 
   const handleSubmit = (useAi: boolean) => {
+    stopPreviewPlayback();
     onStartAnalysis(
       { year, make, model, engine, mileage },
-      { zone, conditions, notes },
+      {
+        zone,
+        conditions,
+        notes,
+        windFilterEnabled:
+          windFilterEnabled && previewState.status === "ready",
+      },
       useAi
     );
   };
@@ -103,6 +237,144 @@ export function ContextSetupView({
               </p>
             </div>
           </div>
+
+          {/* Audio Isolation & Preview */}
+          <section className="glass-card rounded-2xl p-4">
+            <div className="mb-3 flex items-center gap-2">
+              <span className="h-3 w-[3px] rounded-full bg-[#00E5FF]" />
+              <span className="text-[10.5px] font-bold tracking-[0.1em] text-[#94A3B8]">
+                AUDIO ISOLATION &amp; PREVIEW
+              </span>
+            </div>
+
+            {previewState.status === "loading" && (
+              <div className="flex items-center gap-2.5 text-xs text-[#94A3B8]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#00E5FF]" />
+                <span>
+                  Checking clip for wind buffeting &amp; preparing A/B preview...
+                </span>
+              </div>
+            )}
+
+            {previewState.status === "no_audio" && (
+              <p className="text-xs text-[#64748B]">
+                No local audio track decoded from this clip. Road / Wind Noise
+                Filter is unavailable.
+              </p>
+            )}
+
+            {previewState.status === "ready" && (
+              <div className="space-y-3">
+                {previewState.quality.severity === "SEVERE" && (
+                  <div className="flex items-start gap-2 rounded-xl border border-[#F43F5E]/45 bg-[#F43F5E]/15 p-2.5 text-xs">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#F43F5E]" />
+                    <div>
+                      <p className="font-bold text-[#FDA4AF]">
+                        {previewState.quality.warningTitle}
+                      </p>
+                      <p className="mt-0.5 text-[#F8FAFC]">
+                        {previewState.quality.warningMessage}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {previewState.quality.severity === "MODERATE" && (
+                  <div className="flex items-start gap-2 rounded-xl border border-[#FBBF24]/40 bg-[#FBBF24]/10 p-2.5 text-xs">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#FBBF24]" />
+                    <div>
+                      <p className="font-bold text-[#FBBF24]">
+                        {previewState.quality.warningTitle}
+                      </p>
+                      <p className="mt-0.5 text-[#F8FAFC]">
+                        {previewState.quality.warningMessage}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {previewState.quality.severity === "CLEAN" && (
+                  <div className="flex items-center gap-2 rounded-xl border border-[#10B981]/35 bg-[#10B981]/10 px-2.5 py-2 text-xs font-medium text-[#10B981]">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>Clean mic signal — filter is optional</span>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-bold text-[#F8FAFC]">
+                      Road / Wind Noise Filter
+                    </p>
+                    <p className="mt-0.5 text-xs leading-relaxed text-[#94A3B8]">
+                      Cuts wind &amp; tire roar (&lt;160 Hz) + steady road hiss to
+                      isolate rattles, squeals, whines, and knocks. Leave off for
+                      deep low-end drones.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={windFilterEnabled}
+                    aria-label="Road or Wind Noise Filter"
+                    onClick={() => setWindFilterEnabled((v) => !v)}
+                    className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition ${
+                      windFilterEnabled
+                        ? "border-[#00E5FF] bg-[#00E5FF]"
+                        : "border-[#1E2B3E] bg-[#151E2E]"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full transition ${
+                        windFilterEnabled
+                          ? "translate-x-6 bg-[#02161E]"
+                          : "translate-x-1 bg-[#94A3B8]"
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      togglePreviewPlayback("orig", previewState.origUrl)
+                    }
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-semibold transition ${
+                      playingMode === "orig"
+                        ? "border-[#38BDF8] bg-[#38BDF8]/15 text-[#38BDF8]"
+                        : "border-[#1E2B3E] bg-[#151E2E]/70 text-[#F8FAFC] hover:border-[#38BDF8]/60"
+                    }`}
+                  >
+                    {playingMode === "orig" ? (
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                    )}
+                    {playingMode === "orig" ? "Stop Original" : "Play Original"}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      togglePreviewPlayback("filt", previewState.filtUrl)
+                    }
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-semibold transition ${
+                      playingMode === "filt" || windFilterEnabled
+                        ? "border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]"
+                        : "border-[#1E2B3E] bg-[#151E2E]/70 text-[#F8FAFC] hover:border-[#00E5FF]/60"
+                    }`}
+                  >
+                    {playingMode === "filt" ? (
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                    )}
+                    {playingMode === "filt" ? "Stop Filtered" : "Play Filtered"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
 
           {/* Zone chips */}
           <section className="glass-card rounded-2xl p-4">

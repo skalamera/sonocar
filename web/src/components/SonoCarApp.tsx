@@ -12,9 +12,15 @@ import {
   type VehicleProfile,
 } from "@/lib/models";
 import {
-  analyzeVideoAudioInBrowser,
+  extractMonoPcmInBrowser,
   extractVideoMetadataAndThumbnail,
 } from "@/lib/audio/videoAnalyzer";
+import { analyzePcm } from "@/lib/audio/fft";
+import {
+  applyRoadWindFilter,
+  assessAudioQuality,
+  encodeMonoWav16,
+} from "@/lib/audio/windFilter";
 import {
   deleteSession,
   getVideoBlob,
@@ -254,14 +260,41 @@ export function SonoCarApp({
         kind: "running",
         sessionId,
         stepIndex: 1,
-        message: "Extracting audio waveform & FFT spectrum on-device...",
+        message: context.windFilterEnabled
+          ? "Isolating mechanical audio & removing road/wind noise..."
+          : "Extracting audio waveform & FFT spectrum on-device...",
       });
 
-      const telemetry =
-        existing.telemetry ??
-        (blob
-          ? await analyzeVideoAudioInBrowser(blob)
-          : await analyzeVideoAudioInBrowser(new Blob()));
+      const pcm = blob
+        ? await extractMonoPcmInBrowser(blob)
+        : { samples: new Float32Array(0), sampleRateHz: 44100 };
+      const quality = assessAudioQuality(pcm.samples, pcm.sampleRateHz);
+      const windClipped = quality.severity === "SEVERE";
+
+      let filteredWavBlob: Blob | null = null;
+      let telemetry = analyzePcm(pcm.samples, pcm.sampleRateHz);
+
+      if (context.windFilterEnabled && pcm.samples.length > 0) {
+        const filteredSamples = applyRoadWindFilter(
+          pcm.samples,
+          pcm.sampleRateHz
+        );
+        const wavBytes = encodeMonoWav16(filteredSamples, pcm.sampleRateHz);
+        filteredWavBlob = new Blob([wavBytes.buffer as ArrayBuffer], {
+          type: "audio/wav",
+        });
+        telemetry = {
+          ...analyzePcm(filteredSamples, pcm.sampleRateHz),
+          windFilterApplied: true,
+          windClippingDetected: windClipped,
+        };
+      } else if (pcm.samples.length > 0) {
+        telemetry = {
+          ...telemetry,
+          windFilterApplied: false,
+          windClippingDetected: windClipped,
+        };
+      }
 
       const withTelemetry: DiagnosticSession = { ...baseSession, telemetry };
       setSessions(await saveSession(withTelemetry));
@@ -275,90 +308,118 @@ export function SonoCarApp({
         throw new Error("Video clip is no longer in browser storage.");
       }
 
-      setAnalysis({
-        kind: "running",
-        sessionId,
-        stepIndex: 2,
-        message: "Starting direct upload to Gemini...",
-        uploadPercent: 0,
-      });
+      const uploadAndAwaitFile = async (
+        targetBlob: Blob,
+        displayName: string,
+        mimeType: string,
+        labelPrefix: string
+      ) => {
+        setAnalysis({
+          kind: "running",
+          sessionId,
+          stepIndex: 2,
+          message: `Starting upload for ${labelPrefix}...`,
+          uploadPercent: 0,
+        });
 
-      const initRes = await fetch("/api/upload/init", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          displayName: existing.fileName,
-          mimeType: existing.mimeType || blob.type || "video/mp4",
-          numBytes: blob.size,
-        }),
-      });
-      const initJson = (await initRes.json()) as {
-        uploadUrl?: string;
-        error?: string;
-      };
-      if (!initRes.ok || !initJson.uploadUrl) {
-        throw new Error(initJson.error || "Failed to initialize upload.");
-      }
-
-      setAnalysis({
-        kind: "running",
-        sessionId,
-        stepIndex: 2,
-        message: `Uploading clip (${(blob.size / (1024 * 1024)).toFixed(1)} MB)...`,
-        uploadPercent: 0,
-      });
-
-      const uploaded = await uploadBlobWithProgress(
-        initJson.uploadUrl,
-        blob,
-        (pct) => {
-          setAnalysis({
-            kind: "running",
-            sessionId,
-            stepIndex: 2,
-            message: `Uploading clip (${(blob.size / (1024 * 1024)).toFixed(1)} MB)...`,
-            uploadPercent: pct,
-          });
-        }
-      );
-
-      setAnalysis({
-        kind: "running",
-        sessionId,
-        stepIndex: 3,
-        message: "Processing video frames & audio track...",
-      });
-
-      let fileState = uploaded.state;
-      let fileUri = uploaded.uri;
-      let fileMime = uploaded.mimeType;
-      let attempts = 0;
-
-      while (fileState !== "ACTIVE") {
-        if (fileState === "FAILED") {
-          throw new Error("Gemini failed to process this video file.");
-        }
-        if (attempts >= 48) {
-          throw new Error("Timed out waiting for Gemini video processing.");
-        }
-        await new Promise((r) => setTimeout(r, 2500));
-        attempts++;
-
-        const statusRes = await fetch(
-          `/api/files/status?name=${encodeURIComponent(uploaded.name)}`
-        );
-        const statusJson = (await statusRes.json()) as {
-          state?: string;
-          uri?: string;
-          mimeType?: string;
+        const initRes = await fetch("/api/upload/init", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            displayName,
+            mimeType,
+            numBytes: targetBlob.size,
+          }),
+        });
+        const initJson = (await initRes.json()) as {
+          uploadUrl?: string;
           error?: string;
         };
-        if (!statusRes.ok) {
-          throw new Error(statusJson.error || "Failed checking file status.");
+        if (!initRes.ok || !initJson.uploadUrl) {
+          throw new Error(initJson.error || "Failed to initialize upload.");
         }
-        fileState = statusJson.state || fileState;
-        fileUri = statusJson.uri || fileUri;
-        fileMime = statusJson.mimeType || fileMime;
+
+        const sizeMbStr = (targetBlob.size / (1024 * 1024)).toFixed(1);
+        setAnalysis({
+          kind: "running",
+          sessionId,
+          stepIndex: 2,
+          message: `Uploading ${labelPrefix} (${sizeMbStr} MB)...`,
+          uploadPercent: 0,
+        });
+
+        const uploaded = await uploadBlobWithProgress(
+          initJson.uploadUrl,
+          targetBlob,
+          (pct) => {
+            setAnalysis({
+              kind: "running",
+              sessionId,
+              stepIndex: 2,
+              message: `Uploading ${labelPrefix} (${sizeMbStr} MB)...`,
+              uploadPercent: pct,
+            });
+          }
+        );
+
+        setAnalysis({
+          kind: "running",
+          sessionId,
+          stepIndex: 3,
+          message: `Processing ${labelPrefix}...`,
+        });
+
+        let fileState = uploaded.state;
+        let fileUri = uploaded.uri;
+        let fileMime = uploaded.mimeType;
+        let attempts = 0;
+
+        while (fileState !== "ACTIVE") {
+          if (fileState === "FAILED") {
+            throw new Error(`Gemini failed to process ${labelPrefix}.`);
+          }
+          if (attempts >= 48) {
+            throw new Error(`Timed out waiting for Gemini processing.`);
+          }
+          await new Promise((r) => setTimeout(r, 2500));
+          attempts++;
+
+          const statusRes = await fetch(
+            `/api/files/status?name=${encodeURIComponent(uploaded.name)}`
+          );
+          const statusJson = (await statusRes.json()) as {
+            state?: string;
+            uri?: string;
+            mimeType?: string;
+            error?: string;
+          };
+          if (!statusRes.ok) {
+            throw new Error(statusJson.error || "Failed checking file status.");
+          }
+          fileState = statusJson.state || fileState;
+          fileUri = statusJson.uri || fileUri;
+          fileMime = statusJson.mimeType || fileMime;
+        }
+
+        return { fileUri, fileMime };
+      };
+
+      const uploadedVideo = await uploadAndAwaitFile(
+        blob,
+        existing.fileName,
+        existing.mimeType || blob.type || "video/mp4",
+        "video clip"
+      );
+
+      let uploadedFilteredAudio: { fileUri: string; fileMime: string } | null =
+        null;
+      if (filteredWavBlob) {
+        uploadedFilteredAudio = await uploadAndAwaitFile(
+          filteredWavBlob,
+          `${existing.fileName.replace(/\.[^.]+$/, "")}-filtered.wav`,
+          "audio/wav",
+          "filtered audio track"
+        );
       }
 
       setAnalysis({
@@ -372,8 +433,10 @@ export function SonoCarApp({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          fileUri,
-          mimeType: fileMime,
+          fileUri: uploadedVideo.fileUri,
+          mimeType: uploadedVideo.fileMime,
+          filteredAudioUri: uploadedFilteredAudio?.fileUri,
+          filteredAudioMimeType: uploadedFilteredAudio?.fileMime,
           vehicle,
           context,
           telemetry,
@@ -533,6 +596,7 @@ export function SonoCarApp({
       {route.name === "context" && activeSession && (
         <ContextSetupView
           session={activeSession}
+          videoBlob={activeBlob}
           durationMs={route.durationMs}
           aiConfigured={aiConfigured}
           onBack={() => setRoute({ name: "home" })}

@@ -75,13 +75,14 @@ class GeminiDiagnosticClient {
     suspend fun uploadVideoAndAwaitActive(
         videoFile: File,
         apiKey: String,
-        onStage: (String) -> Unit
+        onStage: (String) -> Unit,
+        mimeTypeOverride: String? = null
     ): UploadedGeminiFile = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
         require(trimmedKey.isNotEmpty()) { "Gemini API key is missing." }
-        require(videoFile.exists() && videoFile.length() > 0L) { "Recorded video file is missing or empty." }
+        require(videoFile.exists() && videoFile.length() > 0L) { "Recorded media file is missing or empty." }
 
-        val mimeType = detectVideoMimeType(videoFile)
+        val mimeType = mimeTypeOverride ?: detectMediaMimeType(videoFile)
         val numBytes = videoFile.length()
 
         onStage("Starting resumable upload...")
@@ -172,10 +173,11 @@ class GeminiDiagnosticClient {
         context: CaptureContext,
         telemetry: AcousticTelemetry,
         apiKey: String,
-        model: String
+        model: String,
+        filteredAudioFile: UploadedGeminiFile? = null
     ): DiagnosisResult = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
-        val prompt = buildDiagnosisPrompt(vehicle, context, telemetry)
+        val prompt = buildDiagnosisPrompt(vehicle, context, telemetry, hasFilteredAudio = filteredAudioFile != null)
 
         val requestPayload = buildJsonObject {
             put("model", model)
@@ -186,6 +188,13 @@ class GeminiDiagnosticClient {
                     put("uri", uploadedFile.uri)
                     put("mime_type", uploadedFile.mimeType)
                 })
+                if (filteredAudioFile != null) {
+                    add(buildJsonObject {
+                        put("type", "audio")
+                        put("uri", filteredAudioFile.uri)
+                        put("mime_type", filteredAudioFile.mimeType)
+                    })
+                }
                 add(buildJsonObject {
                     put("type", "text")
                     put("text", prompt)
@@ -255,7 +264,8 @@ class GeminiDiagnosticClient {
     private fun buildDiagnosisPrompt(
         vehicle: VehicleProfile,
         context: CaptureContext,
-        telemetry: AcousticTelemetry
+        telemetry: AcousticTelemetry,
+        hasFilteredAudio: Boolean = false
     ): String {
         val conditionsText = if (context.conditions.isEmpty()) {
             "Not specified"
@@ -294,6 +304,11 @@ class GeminiDiagnosticClient {
             - Temporal Cadence: $cadenceText
             - Acoustic Character: ${telemetry.acousticCharacter}
             - Notable Peak Timestamps: $peakEventsText
+            ${if (telemetry.windFilterApplied || hasFilteredAudio) {
+                "\n            AUDIO PRE-PROCESSING:\n            - A 4th-order 160 Hz high-pass + spectral road-floor noise reduction filter was applied to isolate mechanical sounds from wind and tire roar.\n            - An isolated filtered `audio/wav` track is attached alongside the video: inspect the video visually and prioritize the attached filtered audio track when diagnosing mechanical rattles, squeals, whines, ticks, or knocks (only cross-check the raw video audio if checking for deep sub-160 Hz drone/thuds)."
+            } else ""}${if (telemetry.windClippingDetected) {
+                "\n            - Microphone Warning: Heavy wind buffeting / clipping was detected in the raw recording; be candid about intervals where mechanical audio may be masked."
+            } else ""}
 
             INSTRUCTIONS:
             1. Listen closely to the audio track: identify pitch, tonal vs broadband vs metallic impulse character, cadence, and whether the sound changes with RPM, camera movement, or steering/braking.
@@ -432,8 +447,12 @@ class GeminiDiagnosticClient {
         }
     }
 
-    private fun detectVideoMimeType(file: File): String {
+    private fun detectMediaMimeType(file: File): String {
         return when (file.extension.lowercase()) {
+            "wav" -> "audio/wav"
+            "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "ogg" -> "audio/ogg"
             "mov" -> "video/quicktime"
             "webm" -> "video/webm"
             "3gp" -> "video/3gpp"

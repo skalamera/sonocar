@@ -15,9 +15,14 @@ object AudioAnalyzer {
 
     private const val MAX_ANALYZE_SECONDS = 60
 
-    fun analyzeVideoAudio(videoFile: File): AcousticTelemetry {
+    data class DecodedPcm(
+        val samples: FloatArray,
+        val sampleRateHz: Int
+    )
+
+    fun extractMonoPcm(videoFile: File): DecodedPcm {
         if (!videoFile.exists() || videoFile.length() == 0L) {
-            return FftMath.analyzePcm(FloatArray(0), 44100)
+            return DecodedPcm(FloatArray(0), 44100)
         }
 
         val extractor = MediaExtractor()
@@ -37,7 +42,7 @@ object AudioAnalyzer {
             }
 
             if (audioTrackIndex < 0 || inputFormat == null) {
-                return FftMath.analyzePcm(FloatArray(0), 44100)
+                return DecodedPcm(FloatArray(0), 44100)
             }
 
             extractor.selectTrack(audioTrackIndex)
@@ -162,14 +167,28 @@ object AudioAnalyzer {
             }
 
             val trimmed = if (collected == dynamicBuffer.size) dynamicBuffer else dynamicBuffer.copyOf(collected)
-            return FftMath.analyzePcm(trimmed, sampleRate)
+            return DecodedPcm(trimmed, sampleRate)
         } catch (_: Exception) {
-            return FftMath.analyzePcm(FloatArray(0), 44100)
+            return DecodedPcm(FloatArray(0), 44100)
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             runCatching { extractor.release() }
         }
+    }
+
+    fun analyzeVideoAudio(videoFile: File, applyWindFilter: Boolean = false): AcousticTelemetry {
+        val pcm = extractMonoPcm(videoFile)
+        val quality = AudioWindFilter.assessAudioQuality(pcm.samples, pcm.sampleRateHz)
+        val targetSamples = if (applyWindFilter && pcm.samples.isNotEmpty()) {
+            AudioWindFilter.applyRoadWindFilter(pcm.samples, pcm.sampleRateHz)
+        } else {
+            pcm.samples
+        }
+        return FftMath.analyzePcm(targetSamples, pcm.sampleRateHz).copy(
+            windFilterApplied = applyWindFilter && pcm.samples.isNotEmpty(),
+            windClippingDetected = quality.severity == WindSeverity.SEVERE
+        )
     }
 
     fun extractThumbnail(videoFile: File, outputFile: File): String? {
