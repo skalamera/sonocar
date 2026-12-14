@@ -199,6 +199,7 @@ data class DiagnosticSession(
     val id: String,
     val createdAtMs: Long,
     val videoFilePath: String,
+    val isAudioOnly: Boolean = false,
     val filteredAudioPath: String? = null,
     val thumbnailPath: String? = null,
     val vehicle: VehicleProfile = VehicleProfile(),
@@ -209,4 +210,13 @@ data class DiagnosticSession(
     val modelUsed: String? = null,
     val checkedSteps: Set<Int> = emptySet(),
     val chatMessages: List<ChatMessage> = emptyList()
-)
+) {
+    fun isAudioSession(): Boolean = isAudioOnly || isAudioFilePath(videoFilePath)
+}
+
+private val AUDIO_EXTENSIONS = setOf("m4a", "mp3", "wav", "wave", "ogg", "oga", "opus", "flac", "aac", "amr", "weba")
+
+fun isAudioFilePath(path: String): Boolean {
+    val ext = path.substringAfterLast('.', "").lowercase()
+    return ext in AUDIO_EXTENSIONS
+}

@@ -7,6 +7,7 @@ import {
   AudioWaveform,
   CheckCircle2,
   Loader2,
+  Mic,
   Play,
   Sparkles,
   Square,
@@ -16,6 +17,7 @@ import {
   DRIVING_CONDITIONS,
   RECORDING_ZONES,
   formatVehicleDisplayName,
+  isAudioMimeType,
   type CaptureContext,
   type DiagnosticSession,
   type DrivingCondition,
@@ -101,6 +103,7 @@ export function ContextSetupView({
   );
 
   const sizeMb = (session.fileSizeBytes / (1024 * 1024)).toFixed(1);
+  const audioOnly = isAudioMimeType(session.mimeType, session.fileName);
 
   const stopPreviewPlayback = () => {
     if (audioRef.current) {
@@ -251,13 +254,17 @@ export function ContextSetupView({
                   alt=""
                   className="h-full w-full object-cover"
                 />
+              ) : audioOnly ? (
+                <Mic className="h-6 w-6 text-[#00E5FF]" />
               ) : (
                 <Video className="h-5 w-5 text-[#64748B]" />
               )}
             </div>
             <div>
               <p className="text-sm font-bold text-[#F8FAFC]">
-                Clip Ready for Analysis
+                {audioOnly
+                  ? "Audio Clip Ready for Analysis"
+                  : "Clip Ready for Analysis"}
               </p>
               <p className="mt-0.5 text-xs font-medium text-[#00E5FF]">
                 Duration:{" "}
@@ -265,7 +272,9 @@ export function ContextSetupView({
                 Size: {sizeMb} MB
               </p>
               <p className="mt-0.5 text-xs text-[#94A3B8]">
-                On-Device FFT + Multimodal AI
+                {audioOnly
+                  ? "On-Device FFT + AI Acoustic Diagnosis"
+                  : "On-Device FFT + Multimodal AI"}
               </p>
             </div>
           </div>
@@ -627,7 +636,7 @@ export function ContextSetupView({
               className="cyan-gradient-btn flex h-[54px] w-full items-center justify-center gap-2 rounded-2xl text-base font-bold transition"
             >
               <Sparkles className="h-5 w-5" />
-              Analyze Audio & Video
+              {audioOnly ? "Analyze Audio Recording" : "Analyze Audio & Video"}
             </button>
           ) : (
             <button

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Videocam
@@ -247,14 +248,17 @@ fun ContextSetupScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop
                             )
+                        } else if (session.isAudioSession()) {
+                            Icon(Icons.Rounded.Mic, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(30.dp))
                         } else {
                             Icon(Icons.Rounded.Videocam, contentDescription = null, tint = TextMuted)
                         }
                     }
                     Spacer(Modifier.width(12.dp))
+                    val audioOnly = session.isAudioSession()
                     Column {
                         Text(
-                            text = "Clip Ready for Analysis",
+                            text = if (audioOnly) "Audio Clip Ready for Analysis" else "Clip Ready for Analysis",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary
@@ -267,7 +271,7 @@ fun ContextSetupScreen(
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "On-Device FFT + Multimodal AI",
+                            text = if (audioOnly) "On-Device FFT + AI Acoustic Diagnosis" else "On-Device FFT + Multimodal AI",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -755,7 +759,7 @@ fun ContextSetupScreen(
 
             if (hasApiKey) {
                 CyanGradientButton(
-                    text = "Analyze Audio & Video",
+                    text = if (session.isAudioSession()) "Analyze Audio Recording" else "Analyze Audio & Video",
                     icon = Icons.Rounded.AutoAwesome,
                     onClick = {
                         stopPreviewPlayback()

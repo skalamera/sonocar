@@ -242,3 +242,68 @@ export interface DiagnosticSession {
   checkedSteps: number[];
   chatMessages: ChatMessage[];
 }
+
+const AUDIO_EXT_TO_MIME: Record<string, string> = {
+  m4a: "audio/mp4",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  wave: "audio/wav",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/ogg",
+  flac: "audio/flac",
+  aac: "audio/aac",
+  weba: "audio/webm",
+};
+
+const VIDEO_EXT_TO_MIME: Record<string, string> = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  mkv: "video/x-matroska",
+  "3gp": "video/3gpp",
+  webm: "video/webm",
+};
+
+const MIME_ALIASES: Record<string, string> = {
+  "audio/x-m4a": "audio/mp4",
+  "audio/m4a": "audio/mp4",
+  "audio/x-wav": "audio/wav",
+  "audio/wave": "audio/wav",
+  "audio/vnd.wave": "audio/wav",
+  "audio/mp3": "audio/mpeg",
+  "audio/x-mpeg": "audio/mpeg",
+  "audio/x-aac": "audio/aac",
+  "audio/x-flac": "audio/flac",
+};
+
+export function inferMediaMimeType(
+  fileName: string,
+  rawMime?: string | null
+): string {
+  const baseMime = (rawMime ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  const normalizedMime = MIME_ALIASES[baseMime] ?? baseMime;
+  const ext = fileName.trim().toLowerCase().split(".").pop() ?? "";
+
+  if (normalizedMime === "audio/webm" || normalizedMime === "video/webm") {
+    if (ext in AUDIO_EXT_TO_MIME) return AUDIO_EXT_TO_MIME[ext];
+    return normalizedMime;
+  }
+  if (
+    normalizedMime.startsWith("audio/") ||
+    normalizedMime.startsWith("video/")
+  ) {
+    return normalizedMime;
+  }
+
+  if (ext in AUDIO_EXT_TO_MIME) return AUDIO_EXT_TO_MIME[ext];
+  if (ext in VIDEO_EXT_TO_MIME) return VIDEO_EXT_TO_MIME[ext];
+  return "video/mp4";
+}
+
+export function isAudioMimeType(
+  mime?: string | null,
+  fileName?: string | null
+): boolean {
+  return inferMediaMimeType(fileName ?? "", mime).startsWith("audio/");
+}

@@ -55,7 +55,8 @@ fun MainNavigation(
                     hasApiKey = hasApiKey,
                     defaultVehicle = defaultVehicle,
                     garageCount = garageVehicles.size,
-                    onRecordClick = { backStack.add(CaptureRoute) },
+                    onRecordClick = { backStack.add(CaptureRoute(initialAudioOnly = false)) },
+                    onRecordAudioClick = { backStack.add(CaptureRoute(initialAudioOnly = true)) },
                     onImportVideo = { uri -> viewModel.importVideoUri(uri) },
                     onImportedReady = { sessionId -> backStack.add(ContextRoute(sessionId)) },
                     onSessionClick = { session ->
@@ -88,12 +89,14 @@ fun MainNavigation(
                 )
             }
 
-            entry<CaptureRoute> {
+            entry<CaptureRoute> { key ->
                 CaptureScreen(
+                    initialAudioOnly = key.initialAudioOnly,
                     onBack = { backStack.removeLastOrNull() },
                     onPrepareRecording = { viewModel.prepareNewRecording() },
-                    onVideoCaptured = { sessionId, file, zone ->
-                        viewModel.registerRecordedSession(sessionId, file, zone)
+                    onPrepareAudioRecording = { viewModel.prepareNewAudioRecording() },
+                    onVideoCaptured = { sessionId, file, zone, isAudioOnly ->
+                        viewModel.registerRecordedSession(sessionId, file, zone, isAudioOnly)
                         backStack.removeLastOrNull()
                         backStack.add(ContextRoute(sessionId))
                     },

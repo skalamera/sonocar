@@ -243,8 +243,9 @@ fun ReportScreen(
             return@Scaffold
         }
 
+        val audioOnly = session.isAudioSession()
         val tabs = if (session.report != null) {
-            listOf("Diagnosis", "Audio & Video", "Troubleshoot", "Ask AI")
+            listOf("Diagnosis", if (audioOnly) "Audio Analysis" else "Audio & Video", "Troubleshoot", "Ask AI")
         } else {
             listOf("Acoustic Telemetry")
         }
@@ -271,7 +272,8 @@ fun ReportScreen(
                 VideoPlayerCard(
                     videoPath = session.videoFilePath,
                     seekRequest = seekRequest,
-                    onPositionChanged = { currentPosMs = it }
+                    onPositionChanged = { currentPosMs = it },
+                    isAudioOnly = audioOnly
                 )
             }
 
@@ -306,6 +308,7 @@ fun ReportScreen(
                 item {
                     OfflineUpgradeBanner(
                         hasApiKey = hasApiKey,
+                        audioOnly = audioOnly,
                         onRunAi = onRetryAi,
                         onOpenSettings = onOpenSettings
                     )
@@ -530,6 +533,7 @@ private fun ErrorBannerCard(
 @Composable
 private fun OfflineUpgradeBanner(
     hasApiKey: Boolean,
+    audioOnly: Boolean,
     onRunAi: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -538,9 +542,10 @@ private fun OfflineUpgradeBanner(
         Spacer(Modifier.height(8.dp))
         Text(
             text = if (hasApiKey) {
-                "Run Gemini AI diagnosis to inspect video frames alongside this audio spectrum and pinpoint the failing component."
+                if (audioOnly) "Run Gemini AI diagnosis to inspect this audio recording alongside its FFT spectrum and pinpoint the failing component."
+                else "Run Gemini AI diagnosis to inspect video frames alongside this audio spectrum and pinpoint the failing component."
             } else {
-                "Add a Gemini API key in Settings to inspect the video frames and audio together for a mechanic-level diagnosis."
+                "Add a Gemini API key in Settings for a mechanic-level AI diagnosis."
             },
             style = MaterialTheme.typography.bodySmall,
             color = TextPrimary
@@ -704,7 +709,7 @@ private fun ProbableCauseCard(cause: ProbableCause) {
             if (cause.audioEvidence.isNotBlank()) {
                 EvidenceLine(label = "Audio Evidence", text = cause.audioEvidence, accent = CyanPrimary)
             }
-            if (cause.visualEvidence.isNotBlank()) {
+            if (cause.visualEvidence.isNotBlank() && !cause.visualEvidence.startsWith("N/A", ignoreCase = true)) {
                 EvidenceLine(label = "Video Evidence", text = cause.visualEvidence, accent = ElectricBlue)
             }
 

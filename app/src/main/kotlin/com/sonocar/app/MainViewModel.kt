@@ -118,24 +118,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return id to file
     }
 
+    fun prepareNewAudioRecording(): Pair<String, File> {
+        val id = UUID.randomUUID().toString()
+        val file = sessionRepo.createAudioRecordingFile(id)
+        return id to file
+    }
+
     fun registerRecordedSession(
         sessionId: String,
-        videoFile: File,
-        zone: RecordingZone
+        mediaFile: File,
+        zone: RecordingZone,
+        isAudioOnly: Boolean = false
     ) {
         val session = DiagnosticSession(
             id = sessionId,
             createdAtMs = System.currentTimeMillis(),
-            videoFilePath = videoFile.absolutePath,
+            videoFilePath = mediaFile.absolutePath,
+            isAudioOnly = isAudioOnly,
             vehicle = settingsRepo.getActiveVehicle(),
             context = CaptureContext(zone = zone)
         )
         _sessions.value = sessionRepo.upsertSession(session)
-        viewModelScope.launch(Dispatchers.IO) {
-            val thumb = AudioAnalyzer.extractThumbnail(videoFile, sessionRepo.createThumbnailFile(sessionId))
-            if (thumb != null) {
-                val updated = getSession(sessionId)?.copy(thumbnailPath = thumb) ?: return@launch
-                _sessions.value = sessionRepo.upsertSession(updated)
+        if (!isAudioOnly) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val thumb = AudioAnalyzer.extractThumbnail(mediaFile, sessionRepo.createThumbnailFile(sessionId))
+                if (thumb != null) {
+                    val updated = getSession(sessionId)?.copy(thumbnailPath = thumb) ?: return@launch
+                    _sessions.value = sessionRepo.upsertSession(updated)
+                }
             }
         }
     }
@@ -143,12 +153,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun importVideoUri(uri: Uri): Result<DiagnosticSession> = withContext(Dispatchers.IO) {
         runCatching {
             val id = UUID.randomUUID().toString()
-            val file = sessionRepo.importVideoUri(getApplication<Application>().contentResolver, uri, id)
-            val thumb = AudioAnalyzer.extractThumbnail(file, sessionRepo.createThumbnailFile(id))
+            val (file, isAudio) = sessionRepo.importMediaUri(getApplication<Application>().contentResolver, uri, id)
+            val thumb = if (isAudio) null else AudioAnalyzer.extractThumbnail(file, sessionRepo.createThumbnailFile(id))
             val session = DiagnosticSession(
                 id = id,
                 createdAtMs = System.currentTimeMillis(),
                 videoFilePath = file.absolutePath,
+                isAudioOnly = isAudio,
                 thumbnailPath = thumb,
                 vehicle = settingsRepo.getActiveVehicle(),
                 context = CaptureContext(zone = RecordingZone.ENGINE_BAY)
@@ -223,10 +234,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
+                val isAudioPrimary = baseSession.isAudioSession()
                 _analysisState.value = AnalysisProgressState.Running(
                     sessionId = sessionId,
                     stepIndex = 2,
-                    message = "Uploading video & audio to Gemini..."
+                    message = if (isAudioPrimary) "Uploading audio to Gemini..." else "Uploading video & audio to Gemini..."
                 )
 
                 val uploaded = geminiClient.uploadVideoAndAwaitActive(

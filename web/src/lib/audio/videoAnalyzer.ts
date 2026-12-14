@@ -11,14 +11,43 @@ export interface VideoAnalysisPreview {
 }
 
 export async function extractVideoMetadataAndThumbnail(
-  file: Blob
+  file: Blob,
+  mimeHint?: string
 ): Promise<{ durationMs: number; thumbnailDataUrl: string | null }> {
   if (typeof document === "undefined") {
     return { durationMs: 0, thumbnailDataUrl: null };
   }
 
+  const resolvedMime = (mimeHint || file.type || "").toLowerCase();
   const url = URL.createObjectURL(file);
   try {
+    if (resolvedMime.startsWith("audio/")) {
+      const audio = document.createElement("audio");
+      audio.preload = "metadata";
+      audio.src = url;
+
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(() => resolve(), 5000);
+        audio.onloadedmetadata = () => {
+          window.clearTimeout(timer);
+          resolve();
+        };
+        audio.onerror = () => {
+          window.clearTimeout(timer);
+          resolve();
+        };
+      });
+
+      const durationSec =
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : 0;
+      return {
+        durationMs: Math.round(durationSec * 1000),
+        thumbnailDataUrl: null,
+      };
+    }
+
     const video = document.createElement("video");
     video.preload = "metadata";
     video.muted = true;

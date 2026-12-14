@@ -1,18 +1,21 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Square, Video, X } from "lucide-react";
+import { AudioWaveform, Mic, Square, Video, X } from "lucide-react";
 import { RECORDING_ZONES, type RecordingZone } from "@/lib/models";
 import { formatSeconds } from "@/components/AcousticVisualizers";
 
-const MAX_RECORD_SECONDS = 30;
+const MAX_VIDEO_RECORD_SECONDS = 30;
+const MAX_AUDIO_RECORD_SECONDS = 60;
 
 export function LiveCameraModal({
   open,
+  initialMode = "video",
   onClose,
   onCaptured,
 }: {
   open: boolean;
+  initialMode?: "video" | "audio";
   onClose: () => void;
   onCaptured: (blob: Blob, mimeType: string, zone: RecordingZone) => void;
 }) {
@@ -24,11 +27,18 @@ export function LiveCameraModal({
   const rafRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
+  const [mode, setMode] = useState<"video" | "audio">(initialMode);
   const [zone, setZone] = useState<RecordingZone>("ENGINE_BAY");
   const [isRecording, setIsRecording] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setMode(initialMode);
+    }
+  }, [open, initialMode]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -48,17 +58,27 @@ export function LiveCameraModal({
     setError(null);
     setElapsedSec(0);
     setIsRecording(false);
+    setMicLevel(0);
 
     async function startPreview() {
       if (!navigator.mediaDevices?.getUserMedia) {
         setError(
-          "Live camera preview requires HTTPS and a supported browser. Use the mobile camera button or Import Video instead."
+          mode === "audio"
+            ? "Live microphone recording requires HTTPS and a supported browser. Use Import Video / Audio instead."
+            : "Live camera preview requires HTTPS and a supported browser. Use the mobile camera button or Import Video / Audio instead."
         );
         return;
       }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          video:
+            mode === "video"
+              ? {
+                  facingMode: { ideal: "environment" },
+                  width: { ideal: 1280 },
+                  height: { ideal: 720 },
+                }
+              : false,
           audio: {
             echoCancellation: false,
             noiseSuppression: false,
@@ -70,7 +90,7 @@ export function LiveCameraModal({
           return;
         }
         streamRef.current = stream;
-        if (videoRef.current) {
+        if (mode === "video" && videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => {});
         }
@@ -105,7 +125,9 @@ export function LiveCameraModal({
         setError(
           e instanceof Error
             ? e.message
-            : "Camera/microphone permission denied."
+            : mode === "audio"
+              ? "Microphone permission denied."
+              : "Camera/microphone permission denied."
         );
       }
     }
@@ -123,21 +145,27 @@ export function LiveCameraModal({
       audioCtxRef.current?.close().catch(() => {});
       audioCtxRef.current = null;
     };
-  }, [open]);
+  }, [open, mode]);
+
+  const maxRecordSeconds =
+    mode === "audio" ? MAX_AUDIO_RECORD_SECONDS : MAX_VIDEO_RECORD_SECONDS;
 
   useEffect(() => {
     if (!isRecording) return;
     const id = window.setInterval(() => {
       setElapsedSec((prev) => {
         const next = prev + 1;
-        if (next >= MAX_RECORD_SECONDS && recorderRef.current?.state === "recording") {
+        if (
+          next >= maxRecordSeconds &&
+          recorderRef.current?.state === "recording"
+        ) {
           recorderRef.current.stop();
         }
         return next;
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [isRecording]);
+  }, [isRecording, maxRecordSeconds]);
 
   const toggleRecording = () => {
     const stream = streamRef.current;
@@ -153,14 +181,24 @@ export function LiveCameraModal({
     setElapsedSec(0);
     setError(null);
 
-    const preferredTypes = [
-      "video/mp4;codecs=avc1,mp4a.40.2",
-      "video/mp4",
-      "video/webm;codecs=vp9,opus",
-      "video/webm",
-    ];
+    const preferredTypes =
+      mode === "audio"
+        ? [
+            "audio/mp4",
+            "audio/webm;codecs=opus",
+            "audio/webm",
+            "audio/ogg;codecs=opus",
+            "audio/ogg",
+          ]
+        : [
+            "video/mp4;codecs=avc1,mp4a.40.2",
+            "video/mp4",
+            "video/webm;codecs=vp9,opus",
+            "video/webm",
+          ];
     const mimeType =
       preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) ?? "";
+    const fallbackClean = mode === "audio" ? "audio/webm" : "video/webm";
 
     try {
       const recorder = mimeType
@@ -176,11 +214,15 @@ export function LiveCameraModal({
 
       recorder.onstop = () => {
         setIsRecording(false);
-        const finalType = recorder.mimeType || mimeType || "video/webm";
-        const cleanType = finalType.split(";")[0] || "video/webm";
-        const blob = new Blob(chunksRef.current, { type: cleanType });
+        const finalType = recorder.mimeType || mimeType || fallbackClean;
+        const cleanType = finalType.split(";")[0] || fallbackClean;
+        const normalizedType =
+          mode === "audio" && cleanType.startsWith("video/")
+            ? cleanType.replace("video/", "audio/")
+            : cleanType;
+        const blob = new Blob(chunksRef.current, { type: normalizedType });
         if (blob.size > 0) {
-          onCaptured(blob, cleanType, zone);
+          onCaptured(blob, normalizedType, zone);
         }
       };
 
@@ -208,9 +250,13 @@ export function LiveCameraModal({
     >
       <div className="flex items-center justify-between border-b border-[#1E2B3E] px-4 py-3">
         <div className="flex items-center gap-2">
-          <Video className="h-4 w-4 text-[#00E5FF]" />
+          {mode === "audio" ? (
+            <Mic className="h-4 w-4 text-[#00E5FF]" />
+          ) : (
+            <Video className="h-4 w-4 text-[#00E5FF]" />
+          )}
           <h2 id="live-cam-title" className="text-sm font-bold">
-            Live Browser Recorder
+            {mode === "audio" ? "Live Audio Recorder" : "Live Camera Recorder"}
           </h2>
         </div>
         <button
@@ -224,6 +270,35 @@ export function LiveCameraModal({
       </div>
 
       <div className="space-y-3 p-4">
+        <div className="grid grid-cols-2 gap-1 rounded-2xl border border-[#1E2B3E] bg-[#0E141F] p-1">
+          <button
+            type="button"
+            disabled={isRecording}
+            onClick={() => setMode("video")}
+            className={`flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-semibold transition ${
+              mode === "video"
+                ? "cyan-gradient-btn font-bold"
+                : "text-[#94A3B8] hover:text-white"
+            }`}
+          >
+            <Video className="h-3.5 w-3.5" />
+            Video + Audio
+          </button>
+          <button
+            type="button"
+            disabled={isRecording}
+            onClick={() => setMode("audio")}
+            className={`flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-semibold transition ${
+              mode === "audio"
+                ? "cyan-gradient-btn font-bold"
+                : "text-[#94A3B8] hover:text-white"
+            }`}
+          >
+            <Mic className="h-3.5 w-3.5" />
+            Audio Only
+          </button>
+        </div>
+
         <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
           {RECORDING_ZONES.map((z) => (
             <button
@@ -242,24 +317,55 @@ export function LiveCameraModal({
           ))}
         </div>
 
-        <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-[#1E2B3E] bg-black">
-          <video
-            ref={videoRef}
-            muted
-            playsInline
-            autoPlay
-            className="h-full w-full object-cover"
-          />
-          {isRecording && (
-            <div className="absolute top-3 left-3 flex items-center gap-2 rounded-full bg-[#F43F5E]/90 px-3 py-1 text-xs font-bold text-white">
-              <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
-              REC {formatSeconds(elapsedSec)} / 0:30
+        {mode === "video" ? (
+          <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-[#1E2B3E] bg-black">
+            <video
+              ref={videoRef}
+              muted
+              playsInline
+              autoPlay
+              className="h-full w-full object-cover"
+            />
+            {isRecording && (
+              <div className="absolute top-3 left-3 flex items-center gap-2 rounded-full bg-[#F43F5E]/90 px-3 py-1 text-xs font-bold text-white">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
+                REC {formatSeconds(elapsedSec)} / 0:30
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="relative flex aspect-video w-full flex-col items-center justify-center overflow-hidden rounded-2xl border border-[#00E5FF]/35 bg-gradient-to-b from-[#0E141F] to-[#06090F] px-4">
+            <div
+              className="flex h-20 w-20 items-center justify-center rounded-full border border-[#00E5FF]/50 bg-[#00E5FF]/12 transition-transform duration-75"
+              style={{
+                transform: `scale(${1 + micLevel * 0.28})`,
+                boxShadow: isRecording
+                  ? `0 0 ${Math.round(14 + micLevel * 28)}px rgba(0, 229, 255, 0.35)`
+                  : undefined,
+              }}
+            >
+              <Mic className="h-9 w-9 text-[#00E5FF]" />
             </div>
-          )}
-        </div>
+            <div className="mt-3 flex items-center gap-1.5 text-xs font-bold tracking-wider text-[#00E5FF]">
+              <AudioWaveform className="h-3.5 w-3.5" />
+              <span>AUDIO ONLY · RAW MIC</span>
+            </div>
+            <p className="mt-1 font-mono text-sm font-semibold text-[#F8FAFC]">
+              {formatSeconds(elapsedSec)} / 1:00
+            </p>
+            {isRecording && (
+              <div className="absolute top-3 left-3 flex items-center gap-2 rounded-full bg-[#F43F5E]/90 px-3 py-1 text-xs font-bold text-white">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
+                REC AUDIO
+              </div>
+            )}
+          </div>
+        )}
 
         <p className="text-center text-xs text-[#94A3B8]">
-          {activeZone.filmingTip}
+          {mode === "audio"
+            ? "Position mic near the noise source (raw unprocessed audio, up to 60s)."
+            : activeZone.filmingTip}
         </p>
 
         {/* Live segmented mic meter */}

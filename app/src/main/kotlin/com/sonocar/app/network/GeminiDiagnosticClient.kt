@@ -181,11 +181,13 @@ class GeminiDiagnosticClient {
         recalls: List<VehicleRecall> = emptyList(),
         workshopSnippets: List<WorkshopSnippet> = emptyList()
     ): DiagnosisResult = withContext(Dispatchers.IO) {
+        val isAudioOnly = uploadedFile.mimeType.startsWith("audio/", ignoreCase = true)
         val trimmedKey = apiKey.trim()
         val prompt = buildDiagnosisPrompt(
             vehicle = vehicle,
             context = context,
             telemetry = telemetry,
+            isAudioOnly = isAudioOnly,
             hasFilteredAudio = filteredAudioFile != null,
             dossier = dossier,
             recalls = recalls,
@@ -197,7 +199,7 @@ class GeminiDiagnosticClient {
             put("system_instruction", SYSTEM_INSTRUCTION)
             putJsonArray("input") {
                 add(buildJsonObject {
-                    put("type", "video")
+                    put("type", if (isAudioOnly) "audio" else "video")
                     put("uri", uploadedFile.uri)
                     put("mime_type", uploadedFile.mimeType)
                 })
@@ -290,6 +292,7 @@ class GeminiDiagnosticClient {
         vehicle: VehicleProfile,
         context: CaptureContext,
         telemetry: AcousticTelemetry,
+        isAudioOnly: Boolean = false,
         hasFilteredAudio: Boolean = false,
         dossier: VehicleDossier? = null,
         recalls: List<VehicleRecall> = emptyList(),
@@ -331,8 +334,26 @@ class GeminiDiagnosticClient {
             ?.let { "\n            - Vehicle History / Mod Notes: $it" }
             ?: ""
 
+        val introInstruction = if (isAudioOnly) {
+            "Analyze the AUDIO TRACK of this audio-only automotive recording to pinpoint the car noise and its likely root cause (no video frames were provided)."
+        } else {
+            "Analyze BOTH the video frames AND the audio track of this automotive recording to pinpoint the car noise and its likely root cause."
+        }
+        val visualInstructionLine = if (isAudioOnly) {
+            "2. Because this is an audio-only recording with no video frames, set `visual_summary` to 'Audio-only recording — no video frames were provided.', set `visual_observations` to ['Audio-only capture (no visual inspection available)'], set `visual_evidence` on probable causes to 'N/A (audio-only recording)', and set `timeline_moments[].modality` to 'audio'."
+        } else {
+            "2. Inspect the video frames carefully: identify what components are visible (serpentine belt, tensioner, pulleys, alternator, exhaust/heat shield, brake rotor/caliper, suspension/CV boot, dash warning lights, smoke/steam, fluid leaks, camera proximity changes)."
+        }
+        val preProcessNote = if (telemetry.windFilterApplied || hasFilteredAudio) {
+            if (isAudioOnly) {
+                "\n            AUDIO PRE-PROCESSING:\n            - A 4th-order 160 Hz high-pass + spectral road-floor noise reduction filter was applied to isolate mechanical sounds from wind and tire roar.\n            - Two audio tracks are provided: the raw audio recording first, followed by the isolated filtered `audio/wav` track. Prioritize the filtered track for mechanical rattles, squeals, whines, ticks, or knocks (use the raw track when checking for deep sub-160 Hz drone/thuds)."
+            } else {
+                "\n            AUDIO PRE-PROCESSING:\n            - A 4th-order 160 Hz high-pass + spectral road-floor noise reduction filter was applied to isolate mechanical sounds from wind and tire roar.\n            - An isolated filtered `audio/wav` track is attached alongside the video: inspect the video visually and prioritize the attached filtered audio track when diagnosing mechanical rattles, squeals, whines, ticks, or knocks (only cross-check the raw video audio if checking for deep sub-160 Hz drone/thuds)."
+            }
+        } else ""
+
         return """
-            Analyze BOTH the video frames AND the audio track of this automotive recording to pinpoint the car noise and its likely root cause.
+            $introInstruction
 
             VEHICLE CONTEXT:
             - Vehicle: ${vehicle.summaryLine()}$vehicleNotesLine
@@ -350,17 +371,15 @@ class GeminiDiagnosticClient {
             - Temporal Cadence: $cadenceText
             - Acoustic Character: ${telemetry.acousticCharacter}
             - Notable Peak Timestamps: $peakEventsText
-            ${if (telemetry.windFilterApplied || hasFilteredAudio) {
-                "\n            AUDIO PRE-PROCESSING:\n            - A 4th-order 160 Hz high-pass + spectral road-floor noise reduction filter was applied to isolate mechanical sounds from wind and tire roar.\n            - An isolated filtered `audio/wav` track is attached alongside the video: inspect the video visually and prioritize the attached filtered audio track when diagnosing mechanical rattles, squeals, whines, ticks, or knocks (only cross-check the raw video audio if checking for deep sub-160 Hz drone/thuds)."
-            } else ""}${if (telemetry.windClippingDetected) {
+            $preProcessNote${if (telemetry.windClippingDetected) {
                 "\n            - Microphone Warning: Heavy wind buffeting / clipping was detected in the raw recording; be candid about intervals where mechanical audio may be masked."
             } else ""}$dossierBlock$recallsBlock$workshopBlock
 
             INSTRUCTIONS:
             1. Listen closely to the audio track: identify pitch, tonal vs broadband vs metallic impulse character, cadence, and whether the sound changes with RPM, camera movement, or steering/braking.
-            2. Inspect the video frames carefully: identify what components are visible (serpentine belt, tensioner, pulleys, alternator, exhaust/heat shield, brake rotor/caliper, suspension/CV boot, dash warning lights, smoke/steam, fluid leaks, camera proximity changes).
+            $visualInstructionLine
             3. Pinpoint the most likely physical source area and rank probable causes with honest likelihood percentages.
-            4. Reference specific timestamps in seconds (`timestamp_sec`) in `timeline_moments` where the noise spikes or where camera angle reveals the source.
+            4. Reference specific timestamps in seconds (`timestamp_sec`) in `timeline_moments` where the noise spikes${if (isAudioOnly) "" else " or where camera angle reveals the source"}.
             5. Provide safe, practical step-by-step DIY verification checks (`troubleshooting_steps`) with explicit safety warnings (e.g., never touch moving belts/fans, use jack stands, let exhaust cool).
             6. Set `urgency_level` conservatively if brake, steering, suspension, overheating, or severe internal engine knock (rod knock) symptoms are present.
             7. When Factory Workshop Manual Excerpts or Model-Specific Reference notes are supplied, weave matching factory procedure codes/TSBs, fastener torque specs, or component checks directly into your `explanation` and `troubleshooting_steps`.
@@ -497,10 +516,13 @@ class GeminiDiagnosticClient {
 
     private fun detectMediaMimeType(file: File): String {
         return when (file.extension.lowercase()) {
-            "wav" -> "audio/wav"
+            "wav", "wave" -> "audio/wav"
             "mp3" -> "audio/mpeg"
             "m4a" -> "audio/mp4"
-            "ogg" -> "audio/ogg"
+            "ogg", "oga", "opus" -> "audio/ogg"
+            "flac" -> "audio/flac"
+            "aac" -> "audio/aac"
+            "amr" -> "audio/amr"
             "mov" -> "video/quicktime"
             "webm" -> "video/webm"
             "3gp" -> "video/3gpp"

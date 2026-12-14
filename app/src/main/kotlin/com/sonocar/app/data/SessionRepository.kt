@@ -3,6 +3,8 @@ package com.sonocar.app.data
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import com.sonocar.app.model.DiagnosticSession
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -61,6 +63,11 @@ class SessionRepository(context: Context) {
         return File(recordingsDir, "$sessionId.mp4")
     }
 
+    fun createAudioRecordingFile(sessionId: String): File {
+        recordingsDir.mkdirs()
+        return File(recordingsDir, "$sessionId.m4a")
+    }
+
     fun createThumbnailFile(sessionId: String): File {
         thumbnailsDir.mkdirs()
         return File(thumbnailsDir, "$sessionId.jpg")
@@ -72,13 +79,45 @@ class SessionRepository(context: Context) {
     }
 
     fun importVideoUri(contentResolver: ContentResolver, uri: Uri, sessionId: String): File {
-        val dest = createRecordingFile(sessionId)
+        return importMediaUri(contentResolver, uri, sessionId).first
+    }
+
+    fun importMediaUri(contentResolver: ContentResolver, uri: Uri, sessionId: String): Pair<File, Boolean> {
+        val mime = contentResolver.getType(uri)?.lowercase().orEmpty()
+        var displayName = ""
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) displayName = cursor.getString(idx).orEmpty()
+                }
+            }
+        }
+        val nameExt = displayName.substringAfterLast('.', "").lowercase()
+        val isAudio = mime.startsWith("audio/") || nameExt in setOf("m4a", "mp3", "wav", "wave", "ogg", "oga", "opus", "flac", "aac", "amr", "weba")
+        val ext = when {
+            nameExt in setOf("mp4", "m4v", "mov", "mkv", "3gp", "webm", "m4a", "mp3", "wav", "ogg", "oga", "opus", "flac", "aac", "amr") -> nameExt
+            mime == "audio/mpeg" -> "mp3"
+            mime == "audio/wav" || mime == "audio/x-wav" || mime == "audio/wave" -> "wav"
+            mime == "audio/ogg" || mime == "audio/opus" -> "ogg"
+            mime == "audio/flac" -> "flac"
+            mime == "audio/aac" -> "aac"
+            mime == "audio/mp4" || mime == "audio/x-m4a" -> "m4a"
+            mime == "audio/webm" -> "webm"
+            mime == "video/quicktime" -> "mov"
+            mime.isNotBlank() -> MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)?.lowercase()
+                ?: if (isAudio) "m4a" else "mp4"
+            isAudio -> "m4a"
+            else -> "mp4"
+        }
+        recordingsDir.mkdirs()
+        val dest = File(recordingsDir, "$sessionId.$ext")
         contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(dest).use { output ->
                 input.copyTo(output, bufferSize = 64 * 1024)
             }
-        } ?: throw IllegalStateException("Unable to read selected video file")
-        return dest
+        } ?: throw IllegalStateException("Unable to read selected media file")
+        return dest to isAudio
     }
 
     private fun persistAtomic(sessions: List<DiagnosticSession>) {

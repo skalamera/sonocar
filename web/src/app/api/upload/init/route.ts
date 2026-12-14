@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { inferMediaMimeType } from "@/lib/models";
 import { startResumableUpload } from "@/lib/server/geminiClient";
 import { checkRateLimit, getClientIp } from "@/lib/server/rateLimit";
 
@@ -22,8 +23,12 @@ export async function POST(req: Request) {
       numBytes?: number;
     };
 
-    const rawMime = typeof body.mimeType === "string" ? body.mimeType : "";
-    const isAudio = rawMime.startsWith("audio/");
+    const displayName =
+      typeof body.displayName === "string" && body.displayName.trim()
+        ? body.displayName.trim().slice(0, 100)
+        : "sonocar-clip.mp4";
+    const mimeType = inferMediaMimeType(displayName, body.mimeType);
+    const isAudio = mimeType.startsWith("audio/");
     const maxBytes = isAudio ? MAX_AUDIO_BYTES : MAX_VIDEO_BYTES;
 
     const numBytes = Number(body.numBytes ?? 0);
@@ -37,15 +42,6 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
-
-    const mimeType =
-      rawMime.startsWith("video/") || rawMime.startsWith("audio/")
-        ? rawMime
-        : "video/mp4";
-    const displayName =
-      typeof body.displayName === "string" && body.displayName.trim()
-        ? body.displayName.trim().slice(0, 100)
-        : "sonocar-clip.mp4";
 
     const result = await startResumableUpload({
       displayName,

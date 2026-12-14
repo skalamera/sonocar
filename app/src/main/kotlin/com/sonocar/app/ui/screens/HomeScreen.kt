@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Videocam
@@ -106,6 +107,7 @@ fun HomeScreen(
     defaultVehicle: VehicleProfile,
     garageCount: Int,
     onRecordClick: () -> Unit,
+    onRecordAudioClick: () -> Unit,
     onImportVideo: suspend (Uri) -> Result<DiagnosticSession>,
     onImportedReady: (String) -> Unit,
     onSessionClick: (DiagnosticSession) -> Unit,
@@ -119,7 +121,7 @@ fun HomeScreen(
     var pendingDeleteId by remember { mutableStateOf<String?>(null) }
 
     val videoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
             isImporting = true
@@ -129,7 +131,7 @@ fun HomeScreen(
                 res.fold(
                     onSuccess = { session -> onImportedReady(session.id) },
                     onFailure = { err ->
-                        snackbarHostState.showSnackbar(err.message ?: "Failed to import video")
+                        snackbarHostState.showSnackbar(err.message ?: "Failed to import clip")
                     }
                 )
             }
@@ -279,7 +281,8 @@ fun HomeScreen(
                         hasApiKey = hasApiKey,
                         isImporting = isImporting,
                         onRecordClick = onRecordClick,
-                        onImportClick = { videoPicker.launch("video/*") },
+                        onRecordAudioClick = onRecordAudioClick,
+                        onImportClick = { videoPicker.launch(arrayOf("video/*", "audio/*")) },
                         onSettingsClick = onSettingsClick
                     )
                 }
@@ -357,6 +360,7 @@ private fun HeroCaptureCard(
     hasApiKey: Boolean,
     isImporting: Boolean,
     onRecordClick: () -> Unit,
+    onRecordAudioClick: () -> Unit,
     onImportClick: () -> Unit,
     onSettingsClick: () -> Unit
 ) {
@@ -418,31 +422,59 @@ private fun HeroCaptureCard(
 
         Spacer(Modifier.height(18.dp))
         CyanGradientButton(
-            text = "Record Car Noise",
+            text = "Record Video + Audio",
             icon = Icons.Rounded.Videocam,
             onClick = onRecordClick
         )
         Spacer(Modifier.height(10.dp))
-        OutlinedButton(
-            onClick = onImportClick,
-            enabled = !isImporting,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp),
-            shape = RoundedCornerShape(16.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, HairlineBorder),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = GlassSurfaceElevated.copy(alpha = 0.45f),
-                contentColor = TextPrimary
-            )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(19.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = if (isImporting) "Importing video..." else "Import Existing Video",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
+            OutlinedButton(
+                onClick = onRecordAudioClick,
+                enabled = !isImporting,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+                shape = RoundedCornerShape(16.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, CyanPrimary.copy(alpha = 0.45f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = CyanPrimary.copy(alpha = 0.10f),
+                    contentColor = CyanPrimary
+                )
+            ) {
+                Icon(Icons.Rounded.Mic, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Audio Only",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+            OutlinedButton(
+                onClick = onImportClick,
+                enabled = !isImporting,
+                modifier = Modifier
+                    .weight(1.15f)
+                    .height(48.dp),
+                shape = RoundedCornerShape(16.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, HairlineBorder),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = GlassSurfaceElevated.copy(alpha = 0.45f),
+                    contentColor = TextPrimary
+                )
+            ) {
+                Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (isImporting) "Importing..." else "Import Clip",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
         }
 
         if (!hasApiKey) {
@@ -639,6 +671,21 @@ private fun SessionHistoryCard(
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
                     )
+                } else if (session.isAudioSession()) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = null,
+                            tint = CyanPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "AUDIO",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = CyanPrimary
+                        )
+                    }
                 } else {
                     Icon(
                         imageVector = Icons.Rounded.Videocam,

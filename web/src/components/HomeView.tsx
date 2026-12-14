@@ -5,6 +5,7 @@ import {
   AudioWaveform,
   Car,
   ChevronRight,
+  Mic,
   Settings,
   Sparkles,
   Trash2,
@@ -16,6 +17,7 @@ import {
   URGENCY_LABELS,
   formatVehicleDisplayName,
   formatVehicleSummaryLine,
+  isAudioMimeType,
   type DiagnosticSession,
   type RecordingZone,
   type UrgencyLevel,
@@ -56,6 +58,7 @@ export function HomeView({
   isImporting,
   onSelectVideoFile,
   onOpenLiveCamera,
+  onOpenLiveAudio,
   onOpenSession,
   onDeleteSession,
   onOpenGarage,
@@ -68,6 +71,7 @@ export function HomeView({
   isImporting: boolean;
   onSelectVideoFile: (file: File, zone?: RecordingZone) => void;
   onOpenLiveCamera: () => void;
+  onOpenLiveAudio: () => void;
   onOpenSession: (session: DiagnosticSession) => void;
   onDeleteSession: (sessionId: string) => void;
   onOpenGarage: () => void;
@@ -171,7 +175,7 @@ export function HomeView({
         <input
           ref={uploadInputRef}
           type="file"
-          accept="video/*"
+          accept="video/*,audio/*,.m4a,.mp3,.wav,.ogg,.flac,.aac"
           className="hidden"
           onChange={(e) => {
             const file = e.target.files?.[0];
@@ -241,30 +245,40 @@ export function HomeView({
               className="cyan-gradient-btn flex h-[52px] w-full items-center justify-center gap-2 rounded-2xl text-base font-bold transition disabled:opacity-60"
             >
               <Video className="h-5 w-5" />
-              Record Car Noise
+              Record Video + Audio
             </button>
 
-            <div className="flex gap-2">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={isImporting}
+                onClick={onOpenLiveAudio}
+                className="flex h-12 items-center justify-center gap-1.5 rounded-2xl border border-[#00E5FF]/40 bg-[#00E5FF]/10 px-3 text-xs font-bold text-[#00E5FF] transition hover:bg-[#00E5FF]/18 disabled:opacity-60"
+              >
+                <Mic className="h-4 w-4 shrink-0" />
+                Record Audio Only
+              </button>
               <button
                 type="button"
                 disabled={isImporting}
                 onClick={() => uploadInputRef.current?.click()}
-                className="flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl border border-[#1E2B3E] bg-[#151E2E]/50 text-sm font-semibold text-[#F8FAFC] transition hover:border-[#00E5FF]/40 disabled:opacity-60"
+                className="flex h-12 items-center justify-center gap-1.5 rounded-2xl border border-[#1E2B3E] bg-[#151E2E]/50 px-3 text-xs font-semibold text-[#F8FAFC] transition hover:border-[#00E5FF]/40 disabled:opacity-60"
               >
-                <Upload className="h-4 w-4 text-[#00E5FF]" />
-                {isImporting ? "Reading clip..." : "Import Existing Video"}
-              </button>
-              <button
-                type="button"
-                disabled={isImporting}
-                onClick={onOpenLiveCamera}
-                className="flex h-12 items-center justify-center gap-1.5 rounded-2xl border border-[#1E2B3E] bg-[#151E2E]/50 px-3.5 text-xs font-semibold text-[#94A3B8] transition hover:border-[#00E5FF]/40 hover:text-[#00E5FF]"
-                title="Use in-browser webcam recorder (great on desktop)"
-              >
-                <Video className="h-4 w-4 text-[#38BDF8]" />
-                Live Cam
+                <Upload className="h-4 w-4 shrink-0 text-[#00E5FF]" />
+                {isImporting ? "Reading..." : "Import Audio / Video"}
               </button>
             </div>
+
+            <button
+              type="button"
+              disabled={isImporting}
+              onClick={onOpenLiveCamera}
+              className="flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#1E2B3E]/80 bg-[#0E141F]/60 text-xs font-semibold text-[#94A3B8] transition hover:border-[#00E5FF]/40 hover:text-[#00E5FF]"
+              title="Use in-browser webcam + mic recorder (great on desktop)"
+            >
+              <Video className="h-3.5 w-3.5 text-[#38BDF8]" />
+              Live Browser Camera Recorder
+            </button>
           </div>
 
           {!aiConfigured && (
@@ -348,13 +362,20 @@ export function HomeView({
                     onClick={() => onOpenSession(session)}
                     className="flex min-w-0 flex-1 items-center gap-3 text-left"
                   >
-                    <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[#1E2B3E] bg-[#151E2E]">
+                    <div className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[#1E2B3E] bg-[#151E2E]">
                       {session.thumbnailDataUrl ? (
                         <img
                           src={session.thumbnailDataUrl}
                           alt=""
                           className="h-full w-full object-cover"
                         />
+                      ) : isAudioMimeType(session.mimeType, session.fileName) ? (
+                        <div className="flex flex-col items-center gap-0.5 text-[#00E5FF]">
+                          <Mic className="h-5 w-5" />
+                          <span className="text-[8.5px] font-bold tracking-wider">
+                            AUDIO
+                          </span>
+                        </div>
                       ) : (
                         <Video className="h-5 w-5 text-[#64748B]" />
                       )}

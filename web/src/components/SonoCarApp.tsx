@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { EMPTY_VEHICLE, formatVehicleDisplayName } from "@/lib/models";
+import { EMPTY_VEHICLE, formatVehicleDisplayName, inferMediaMimeType } from "@/lib/models";
 import type {
   CaptureContext,
   DiagnosticReport,
@@ -174,6 +174,9 @@ export function SonoCarApp({
 
   const [isImporting, setIsImporting] = useState(false);
   const [liveCameraOpen, setLiveCameraOpen] = useState(false);
+  const [liveRecorderMode, setLiveRecorderMode] = useState<"video" | "audio">(
+    "video"
+  );
   const [activeBlob, setActiveBlob] = useState<Blob | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisProgress>({ kind: "idle" });
   const [chatBusy, setChatBusy] = useState(false);
@@ -238,12 +241,13 @@ export function SonoCarApp({
     setIsImporting(true);
     try {
       const id = crypto.randomUUID();
-      const meta = await extractVideoMetadataAndThumbnail(blob);
+      const resolvedMime = inferMediaMimeType(fileName, mimeType || blob.type);
+      const meta = await extractVideoMetadataAndThumbnail(blob, resolvedMime);
       const session: DiagnosticSession = {
         id,
         createdAtMs: Date.now(),
         fileName,
-        mimeType: mimeType || "video/mp4",
+        mimeType: resolvedMime,
         fileSizeBytes: blob.size,
         thumbnailDataUrl: meta.thumbnailDataUrl,
         vehicle: defaultVehicle,
@@ -460,11 +464,16 @@ export function SonoCarApp({
         return { fileUri, fileMime };
       };
 
+      const resolvedPrimaryMime = inferMediaMimeType(
+        existing.fileName,
+        existing.mimeType || blob.type
+      );
+      const isPrimaryAudio = resolvedPrimaryMime.startsWith("audio/");
       const uploadedVideo = await uploadAndAwaitFile(
         blob,
         existing.fileName,
-        existing.mimeType || blob.type || "video/mp4",
-        "video clip"
+        resolvedPrimaryMime,
+        isPrimaryAudio ? "audio clip" : "video clip"
       );
 
       let uploadedFilteredAudio: { fileUri: string; fileMime: string } | null =
@@ -641,9 +650,21 @@ export function SonoCarApp({
           garageCount={garageVehicles.length}
           isImporting={isImporting}
           onSelectVideoFile={(file, zone) =>
-            ingestVideoBlob(file, file.name, file.type || "video/mp4", zone)
+            ingestVideoBlob(
+              file,
+              file.name,
+              inferMediaMimeType(file.name, file.type),
+              zone
+            )
           }
-          onOpenLiveCamera={() => setLiveCameraOpen(true)}
+          onOpenLiveCamera={() => {
+            setLiveRecorderMode("video");
+            setLiveCameraOpen(true);
+          }}
+          onOpenLiveAudio={() => {
+            setLiveRecorderMode("audio");
+            setLiveCameraOpen(true);
+          }}
           onOpenSession={openSession}
           onDeleteSession={async (id) => {
             setSessions(await deleteSession(id));
@@ -735,11 +756,20 @@ export function SonoCarApp({
 
       <LiveCameraModal
         open={liveCameraOpen}
+        initialMode={liveRecorderMode}
         onClose={() => setLiveCameraOpen(false)}
         onCaptured={(blob, mimeType, zone) => {
           setLiveCameraOpen(false);
-          const ext = mimeType.includes("webm") ? "webm" : "mp4";
-          ingestVideoBlob(blob, `sonocar-live.${ext}`, mimeType, zone);
+          const isAudio = mimeType.startsWith("audio/");
+          const ext = mimeType.includes("webm")
+            ? "webm"
+            : mimeType.includes("ogg")
+              ? "ogg"
+              : isAudio
+                ? "m4a"
+                : "mp4";
+          const prefix = isAudio ? "sonocar-audio" : "sonocar-live";
+          ingestVideoBlob(blob, `${prefix}.${ext}`, mimeType, zone);
         }}
       />
     </>

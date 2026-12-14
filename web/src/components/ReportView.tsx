@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Circle,
   Loader2,
+  Mic,
   Play,
   RefreshCw,
   Send,
@@ -21,6 +22,7 @@ import {
   RECORDING_ZONES,
   URGENCY_LABELS,
   formatVehicleDisplayName,
+  isAudioMimeType,
   type AcousticTelemetry,
   type DiagnosticReport,
   type DiagnosticSession,
@@ -67,11 +69,14 @@ export function ReportView({
   onSendChat: (question: string) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [currentPosMs, setCurrentPosMs] = useState(0);
   const [activeTab, setActiveTab] = useState<number>(0);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [pdfSavedToast, setPdfSavedToast] = useState(false);
+
+  const audioOnly = isAudioMimeType(session.mimeType, session.fileName);
 
   useEffect(() => {
     if (!videoBlob) {
@@ -84,10 +89,12 @@ export function ReportView({
   }, [videoBlob]);
 
   const seekSeconds = (sec: number) => {
-    const v = videoRef.current;
-    if (!v) return;
-    v.currentTime = Math.max(0, sec);
-    v.play().catch(() => {});
+    const media: HTMLMediaElement | null = audioOnly
+      ? audioRef.current
+      : videoRef.current;
+    if (!media) return;
+    media.currentTime = Math.max(0, sec);
+    media.play().catch(() => {});
   };
 
   const activeRun =
@@ -151,7 +158,12 @@ export function ReportView({
   };
 
   const tabs = session.report
-    ? ["Diagnosis", "Audio & Video", "Troubleshoot", "Ask AI"]
+    ? [
+        "Diagnosis",
+        audioOnly ? "Audio Analysis" : "Audio & Video",
+        "Troubleshoot",
+        "Ask AI",
+      ]
     : ["Acoustic Telemetry"];
   const safeTab = Math.min(activeTab, tabs.length - 1);
 
@@ -228,25 +240,62 @@ export function ReportView({
               </div>
             )}
 
-            {/* Video Player */}
-            <div className="overflow-hidden rounded-[18px] border border-[#1E2B3E] bg-[#0E141F]">
-              {videoUrl ? (
-                <video
-                  ref={videoRef}
-                  src={videoUrl}
-                  controls
-                  playsInline
-                  onTimeUpdate={(e) =>
-                    setCurrentPosMs(Math.round(e.currentTarget.currentTime * 1000))
-                  }
-                  className="aspect-video w-full bg-black object-contain"
-                />
-              ) : (
-                <div className="flex aspect-video w-full items-center justify-center text-sm text-[#94A3B8]">
-                  Video clip unavailable in browser storage
+            {/* Media Player */}
+            {audioOnly ? (
+              <div className="glass-card rounded-[18px] p-4">
+                <div className="mb-3 flex items-center gap-3">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#00E5FF]/40 bg-[#00E5FF]/12 text-[#00E5FF]">
+                    <Mic className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[10.5px] font-bold tracking-[0.1em] text-[#00E5FF]">
+                      AUDIO-ONLY CAPTURE
+                    </p>
+                    <p className="truncate text-xs font-medium text-[#94A3B8]">
+                      {session.fileName}
+                    </p>
+                  </div>
                 </div>
-              )}
-            </div>
+                {videoUrl ? (
+                  <audio
+                    ref={audioRef}
+                    src={videoUrl}
+                    controls
+                    onTimeUpdate={(e) =>
+                      setCurrentPosMs(
+                        Math.round(e.currentTarget.currentTime * 1000)
+                      )
+                    }
+                    className="w-full"
+                  />
+                ) : (
+                  <p className="text-xs text-[#94A3B8]">
+                    Audio clip unavailable in browser storage
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="overflow-hidden rounded-[18px] border border-[#1E2B3E] bg-[#0E141F]">
+                {videoUrl ? (
+                  <video
+                    ref={videoRef}
+                    src={videoUrl}
+                    controls
+                    playsInline
+                    onTimeUpdate={(e) =>
+                      setCurrentPosMs(
+                        Math.round(e.currentTarget.currentTime * 1000)
+                      )
+                    }
+                    className="aspect-video w-full bg-black object-contain"
+                  />
+                ) : (
+                  <div className="flex aspect-video w-full items-center justify-center text-sm text-[#94A3B8]">
+                    Video clip unavailable in browser storage
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* AI Timeline Chips */}
             {session.report && session.report.timeline_moments.length > 0 && (
@@ -341,7 +390,9 @@ export function ReportView({
                   </div>
                   <p className="mt-2 text-xs leading-relaxed text-[#F8FAFC]">
                     {aiConfigured
-                      ? "Run Gemini AI diagnosis to inspect video frames alongside this audio spectrum and pinpoint the failing component."
+                      ? audioOnly
+                        ? "Run Gemini AI diagnosis to inspect this audio recording alongside its FFT spectrum and pinpoint the failing component."
+                        : "Run Gemini AI diagnosis to inspect video frames alongside this audio spectrum and pinpoint the failing component."
                       : "Hosted AI is unavailable because GEMINI_API_KEY is not configured on the server."}
                   </p>
                   {aiConfigured && (
@@ -351,7 +402,9 @@ export function ReportView({
                       className="cyan-gradient-btn mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-bold"
                     >
                       <Sparkles className="h-4 w-4" />
-                      Run AI Video + Audio Diagnosis
+                      {audioOnly
+                        ? "Run AI Audio Diagnosis"
+                        : "Run AI Video + Audio Diagnosis"}
                     </button>
                   )}
                 </div>
@@ -415,16 +468,20 @@ export function ReportView({
                           </div>
                         )}
 
-                        {cause.visual_evidence && (
-                          <div className="mt-2 rounded-xl border border-[#1E2B3E] bg-[#151E2E]/60 p-2.5">
-                            <p className="text-[10px] font-bold tracking-wider text-[#38BDF8]">
-                              VIDEO EVIDENCE
-                            </p>
-                            <p className="mt-0.5 text-xs text-[#94A3B8]">
-                              {cause.visual_evidence}
-                            </p>
-                          </div>
-                        )}
+                        {cause.visual_evidence &&
+                          !audioOnly &&
+                          !cause.visual_evidence
+                            .toLowerCase()
+                            .startsWith("n/a") && (
+                            <div className="mt-2 rounded-xl border border-[#1E2B3E] bg-[#151E2E]/60 p-2.5">
+                              <p className="text-[10px] font-bold tracking-wider text-[#38BDF8]">
+                                VIDEO EVIDENCE
+                              </p>
+                              <p className="mt-0.5 text-xs text-[#94A3B8]">
+                                {cause.visual_evidence}
+                              </p>
+                            </div>
+                          )}
 
                         <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl border border-[#1E2B3E] bg-[#151E2E]/75 px-3 py-2 text-xs">
                           <div>
