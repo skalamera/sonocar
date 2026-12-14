@@ -83,6 +83,7 @@ import com.sonocar.app.model.ProbableCause
 import com.sonocar.app.model.TimelineMoment
 import com.sonocar.app.model.TroubleshootingStep
 import com.sonocar.app.ui.components.CyanGradientButton
+import com.sonocar.app.ui.components.FormattedChatText
 import com.sonocar.app.ui.components.GlassCard
 import com.sonocar.app.ui.components.SectionEyebrow
 import com.sonocar.app.ui.components.SleekTextFieldColors
@@ -1085,7 +1086,11 @@ private fun AskMechanicSection(
                         Text("Ask a Follow-Up Question", color = TextPrimary, fontWeight = FontWeight.Bold)
                     }
                     Text(
-                        text = "Gemini still has the full context of your video, audio spectrum, and diagnosis.",
+                        text = if (session.isAudioSession()) {
+                            "Gemini still has the full context of your audio recording, FFT spectrum, and diagnosis."
+                        } else {
+                            "Gemini still has the full context of your video, audio spectrum, and diagnosis."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -1107,36 +1112,73 @@ private fun AskMechanicSection(
         } else {
             session.chatMessages.forEach { msg ->
                 val isUser = msg.role == "user"
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart
-                ) {
+                if (isUser) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.9f)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(
-                                if (isUser) CyanPrimary.copy(alpha = 0.14f)
-                                else GlassSurfaceElevated
-                            )
-                            .border(
-                                1.dp,
-                                if (isUser) CyanPrimary.copy(alpha = 0.42f) else HairlineBorder,
-                                RoundedCornerShape(16.dp)
-                            )
-                            .padding(12.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.CenterEnd
                     ) {
-                        Column {
-                            Text(
-                                text = if (isUser) "You" else "SonoCar Mechanic",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isUser) CyanPrimary else ElectricBlue,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.84f)
+                                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 4.dp))
+                                .background(CyanPrimary.copy(alpha = 0.14f))
+                                .border(1.dp, CyanPrimary.copy(alpha = 0.38f), RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 4.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
                             Text(msg.text, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
                         }
                     }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp))
+                            .background(GlassSurfaceElevated)
+                            .border(1.dp, HairlineBorder, RoundedCornerShape(topStart = 4.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp))
+                            .padding(14.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(CyanPrimary.copy(alpha = 0.18f))
+                                    .border(1.dp, CyanPrimary.copy(alpha = 0.45f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = CyanPrimary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "SonoCar Mechanic",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        FormattedChatText(text = msg.text)
+                    }
+                }
+            }
+            if (chatBusy) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(GlassSurfaceElevated.copy(alpha = 0.65f))
+                        .border(1.dp, HairlineBorder, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = CyanPrimary)
+                    Spacer(Modifier.width(10.dp))
+                    Text("SonoCar Mechanic is thinking...", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                 }
             }
         }

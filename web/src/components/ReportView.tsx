@@ -33,6 +33,7 @@ import {
   formatSeconds,
 } from "@/components/AcousticVisualizers";
 import { urgencyBadgeClasses, urgencyDotClass } from "@/components/HomeView";
+import { ChatMessageRenderer } from "@/components/ChatMessageRenderer";
 
 export type AnalysisProgress =
   | { kind: "idle" }
@@ -911,35 +912,44 @@ function AskMechanicTab({
           </div>
         </div>
       ) : (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           {session.chatMessages.map((msg) => {
             const isUser = msg.role === "user";
+            if (isUser) {
+              return (
+                <div key={msg.id} className="flex justify-end">
+                  <div className="max-w-[85%] rounded-2xl rounded-br-sm border border-[#00E5FF]/35 bg-[#00E5FF]/15 px-3.5 py-2.5">
+                    <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-[#F8FAFC]">
+                      {msg.text}
+                    </p>
+                  </div>
+                </div>
+              );
+            }
             return (
               <div
                 key={msg.id}
-                className={`flex ${isUser ? "justify-end" : "justify-start"}`}
+                className="w-full rounded-2xl rounded-tl-sm border border-[#1E2B3E] bg-[#0E1625] p-4 shadow-sm"
               >
-                <div
-                  className={`max-w-[90%] rounded-2xl border p-3 ${
-                    isUser
-                      ? "border-[#00E5FF]/40 bg-[#00E5FF]/15"
-                      : "border-[#1E2B3E] bg-[#151E2E]"
-                  }`}
-                >
-                  <p
-                    className={`text-[10.5px] font-bold ${
-                      isUser ? "text-[#00E5FF]" : "text-[#38BDF8]"
-                    }`}
-                  >
-                    {isUser ? "You" : "SonoCar Mechanic"}
-                  </p>
-                  <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-[#F8FAFC]">
-                    {msg.text}
-                  </p>
+                <div className="mb-2.5 flex items-center gap-2">
+                  <span className="flex h-6 w-6 items-center justify-center rounded-full border border-[#00E5FF]/40 bg-gradient-to-br from-[#00E5FF]/25 to-[#38BDF8]/15">
+                    <Sparkles className="h-3.5 w-3.5 text-[#00E5FF]" />
+                  </span>
+                  <span className="text-xs font-bold tracking-tight text-[#F8FAFC]">
+                    SonoCar Mechanic
+                  </span>
                 </div>
+                <ChatMessageRenderer text={msg.text} />
               </div>
             );
           })}
+
+          {chatBusy && (
+            <div className="flex items-center gap-2.5 rounded-2xl rounded-tl-sm border border-[#1E2B3E]/70 bg-[#0E1625]/70 px-4 py-3 text-xs text-[#94A3B8]">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#00E5FF]" />
+              <span>SonoCar Mechanic is thinking...</span>
+            </div>
+          )}
         </div>
       )}
 
