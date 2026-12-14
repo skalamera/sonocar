@@ -15,6 +15,7 @@ import {
 import {
   formatDossierForPrompt,
   matchVehicleDossier,
+  resolveDefaultWorkshopKey,
 } from "@/lib/vehicleKnowledge";
 import { fetchRecallsForVehicle } from "@/lib/server/nhtsa";
 import { searchWorkshopLibraryChunks } from "@/lib/server/workshopLibrary";
@@ -261,7 +262,7 @@ export async function diagnoseVideo(params: {
     : "";
 
   const dossier = matchVehicleDossier(params.vehicle);
-  const workshopKey = params.vehicle.workshopLibraryKey?.trim() || "";
+  const workshopKey = resolveDefaultWorkshopKey(params.vehicle);
   const workshopQuery = [
     zoneLabel,
     conditionsText,
@@ -303,10 +304,10 @@ export async function diagnoseVideo(params: {
       : "";
   const workshopBlock =
     workshopSnippets.length > 0
-      ? `\n\nINDEXED WORKSHOP MANUAL EXCERPTS ("${workshopKey}"):\n${workshopSnippets
+      ? `\n\nFACTORY WORKSHOP MANUAL EXCERPTS ("${workshopKey}"):\n${workshopSnippets
           .map(
             (s) =>
-              `- [Source: ${s.source_path} #${s.chunk_index}] ${s.content.slice(0, 480)}`
+              `- [Source: ${s.source_path}${s.url ? ` | ${s.url}` : ""}] ${s.content.slice(0, 700)}`
           )
           .join("\n")}`
       : "";
@@ -339,7 +340,8 @@ INSTRUCTIONS:
 3. Pinpoint the most likely physical source area and rank probable causes with honest likelihood percentages.
 4. Reference specific timestamps in seconds (\`timestamp_sec\`) in \`timeline_moments\` where the noise spikes or where camera angle reveals the source.
 5. Provide safe, practical step-by-step DIY verification checks (\`troubleshooting_steps\`) with explicit safety warnings (e.g., never touch moving belts/fans, use jack stands, let exhaust cool).
-6. Set \`urgency_level\` conservatively if brake, steering, suspension, overheating, or severe internal engine knock (rod knock) symptoms are present.`;
+6. Set \`urgency_level\` conservatively if brake, steering, suspension, overheating, or severe internal engine knock (rod knock) symptoms are present.
+7. When Factory Workshop Manual Excerpts or Model-Specific Reference notes are supplied, weave matching factory procedure codes/TSBs, fastener torque specs, or component checks directly into your \`explanation\` and \`troubleshooting_steps\`.`;
 
   const res = await fetch(`${BASE_URL}/v1beta/interactions`, {
     method: "POST",
@@ -411,10 +413,10 @@ export async function askFollowUp(params: {
       const ctxLines = rag.snippets
         .map(
           (s) =>
-            `- [${s.source_path} #${s.chunk_index}] ${s.content.slice(0, 420)}`
+            `- [${s.source_path}${s.url ? ` | ${s.url}` : ""}] ${s.content.slice(0, 650)}`
         )
         .join("\n");
-      enrichedQuestion = `RELEVANT WORKSHOP MANUAL EXCERPTS ("${key}"):\n${ctxLines}\n\nOWNER FOLLOW-UP QUESTION:\n${enrichedQuestion}`;
+      enrichedQuestion = `RELEVANT FACTORY WORKSHOP MANUAL EXCERPTS ("${key}"):\n${ctxLines}\n\nOWNER FOLLOW-UP QUESTION:\n${enrichedQuestion}`;
     }
   }
 

@@ -16,13 +16,21 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 data class WorkshopSnippet(
     val sourcePath: String,
     val chunkIndex: Int,
     val content: String,
-    val similarity: Double
+    val similarity: Double,
+    val url: String? = null
+)
+
+data class CharmManualMatch(
+    val label: String,
+    val url: String
 )
 
 data class WorkshopKeysResult(
@@ -35,7 +43,7 @@ class WorkshopClient {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
         .build()
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -99,8 +107,36 @@ class WorkshopClient {
                     sourcePath = obj["source_path"]?.jsonPrimitive?.contentOrNull ?: "workshop",
                     chunkIndex = obj["chunk_index"]?.jsonPrimitive?.intOrNull ?: 0,
                     content = content,
-                    similarity = obj["similarity"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+                    similarity = obj["similarity"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+                    url = obj["url"]?.jsonPrimitive?.contentOrNull
                 )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun lookupCharmManuals(
+        make: String,
+        year: String,
+        model: String
+    ): List<CharmManualMatch> = withContext(Dispatchers.IO) {
+        val m = make.trim()
+        val y = year.trim()
+        if (m.isEmpty() || y.isEmpty()) return@withContext emptyList()
+
+        runCatching {
+            val enc = { s: String -> URLEncoder.encode(s, StandardCharsets.UTF_8.name()) }
+            val url = "$SONOCAR_WEB_BASE/api/workshop/charm-lookup?make=${enc(m)}&year=${enc(y)}&model=${enc(model.trim())}"
+            val req = Request.Builder().url(url).get().build()
+            val body = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching emptyList()
+                resp.body?.string().orEmpty()
+            }
+            val matches = json.parseToJsonElement(body).jsonObject["matches"]?.jsonArray ?: return@runCatching emptyList()
+            matches.mapNotNull { elem ->
+                val obj = elem.jsonObject
+                val label = obj["label"]?.jsonPrimitive?.contentOrNull?.trim() ?: return@mapNotNull null
+                val manualUrl = obj["url"]?.jsonPrimitive?.contentOrNull?.trim() ?: return@mapNotNull null
+                CharmManualMatch(label = label, url = manualUrl)
             }
         }.getOrDefault(emptyList())
     }

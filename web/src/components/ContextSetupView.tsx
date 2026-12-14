@@ -22,7 +22,10 @@ import {
   type RecordingZone,
   type VehicleProfile,
 } from "@/lib/models";
-import { matchVehicleDossier } from "@/lib/vehicleKnowledge";
+import {
+  formatWorkshopLabel,
+  matchVehicleDossier,
+} from "@/lib/vehicleKnowledge";
 import { extractMonoPcmInBrowser } from "@/lib/audio/videoAnalyzer";
 import {
   applyRoadWindFilter,
@@ -549,7 +552,7 @@ export function ContextSetupView({
                   )}
                   {workshopLibraryKey && (
                     <span className="inline-flex items-center rounded-full border border-[#38BDF8]/40 bg-[#38BDF8]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#38BDF8]">
-                      Workshop: {workshopLibraryKey}
+                      {formatWorkshopLabel(workshopLibraryKey)}
                     </span>
                   )}
                 </div>

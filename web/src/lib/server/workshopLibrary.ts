@@ -1,13 +1,13 @@
+import {
+  resolveBuiltInCharmUrl,
+  searchCharmManual,
+  type WorkshopSnippet,
+} from "@/lib/server/charmManual";
+
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
 const EMBED_DIM = 768;
 
-export interface WorkshopSnippet {
-  id: number;
-  source_path: string;
-  chunk_index: number;
-  content: string;
-  similarity: number;
-}
+export type { WorkshopSnippet };
 
 function getSupabaseConfig(): { url: string; serviceKey: string } | null {
   const url = (
@@ -23,7 +23,7 @@ function getSupabaseConfig(): { url: string; serviceKey: string } | null {
 }
 
 export function isWorkshopConfigured(): boolean {
-  return getSupabaseConfig() !== null;
+  return true;
 }
 
 export async function listWorkshopLibraryKeys(): Promise<{
@@ -31,9 +31,10 @@ export async function listWorkshopLibraryKeys(): Promise<{
   keys: string[];
   error?: string;
 }> {
+  const keys = new Set<string>(["2003 Mercedes-Benz CL 600"]);
   const cfg = getSupabaseConfig();
   if (!cfg) {
-    return { configured: false, keys: [] };
+    return { configured: true, keys: Array.from(keys) };
   }
 
   try {
@@ -48,25 +49,18 @@ export async function listWorkshopLibraryKeys(): Promise<{
       signal: AbortSignal.timeout(4500),
     });
 
-    if (!res.ok) {
-      const msg = await res.text().catch(() => "");
-      return {
-        configured: true,
-        keys: [],
-        error: `Supabase returned HTTP ${res.status}${msg ? `: ${msg.slice(0, 120)}` : ""}`,
-      };
+    if (res.ok) {
+      const rows = (await res.json()) as { library_key?: string }[];
+      for (const row of rows) {
+        const key = (row.library_key ?? "").trim();
+        if (key) keys.add(key);
+      }
     }
-
-    const rows = (await res.json()) as { library_key?: string }[];
-    const keys = rows
-      .map((r) => (r.library_key ?? "").trim())
-      .filter(Boolean);
-    return { configured: true, keys };
-  } catch (err) {
+    return { configured: true, keys: Array.from(keys) };
+  } catch {
     return {
       configured: true,
-      keys: [],
-      error: err instanceof Error ? err.message : "Workshop library unreachable",
+      keys: Array.from(keys),
     };
   }
 }
@@ -119,18 +113,43 @@ export async function searchWorkshopLibraryChunks(
   matchCount = 8
 ): Promise<{
   configured: boolean;
+  source?: "charm" | "supabase";
   snippets: WorkshopSnippet[];
   error?: string;
 }> {
-  const cfg = getSupabaseConfig();
-  if (!cfg) {
-    return { configured: false, snippets: [] };
-  }
-
   const trimmedKey = libraryKey.trim();
   const trimmedQuery = query.trim();
   if (!trimmedKey || !trimmedQuery) {
     return { configured: true, snippets: [] };
+  }
+
+  const charmUrl = resolveBuiltInCharmUrl(trimmedKey);
+  if (charmUrl) {
+    try {
+      const snippets = await searchCharmManual(
+        charmUrl,
+        trimmedQuery,
+        Math.min(Math.max(matchCount, 1), 10)
+      );
+      return {
+        configured: true,
+        source: "charm",
+        snippets,
+      };
+    } catch (err) {
+      return {
+        configured: true,
+        source: "charm",
+        snippets: [],
+        error:
+          err instanceof Error ? err.message : "Operation CHARM lookup failed",
+      };
+    }
+  }
+
+  const cfg = getSupabaseConfig();
+  if (!cfg) {
+    return { configured: false, snippets: [] };
   }
 
   try {

@@ -654,7 +654,7 @@ fun ContextSetupScreen(
                                     .padding(horizontal = 9.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = "Workshop: $workshopLibraryKey",
+                                    text = VehicleKnowledgeRegistry.formatWorkshopBadge(workshopLibraryKey),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = ElectricBlue

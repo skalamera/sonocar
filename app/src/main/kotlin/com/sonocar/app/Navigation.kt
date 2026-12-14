@@ -81,7 +81,10 @@ fun MainNavigation(
                     onDeleteVehicle = { id -> viewModel.deleteGarageVehicle(id) },
                     onDecodeVin = { vin -> viewModel.decodeVin(vin) },
                     onFetchRecalls = { vehicle -> viewModel.fetchRecalls(vehicle) },
-                    onFetchWorkshopKeys = { viewModel.fetchWorkshopKeys() }
+                    onFetchWorkshopKeys = { viewModel.fetchWorkshopKeys() },
+                    onLookupCharmManuals = { make, year, model ->
+                        viewModel.lookupCharmManuals(make, year, model)
+                    }
                 )
             }
 

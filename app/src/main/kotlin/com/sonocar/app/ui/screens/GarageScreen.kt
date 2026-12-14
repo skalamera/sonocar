@@ -25,13 +25,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sonocar.app.model.VehicleKnowledgeRegistry
 import com.sonocar.app.model.VehicleProfile
+import com.sonocar.app.network.CharmManualMatch
 import com.sonocar.app.network.DecodedVinResult
 import com.sonocar.app.network.VehicleRecall
 import com.sonocar.app.network.WorkshopKeysResult
@@ -99,7 +100,8 @@ fun GarageScreen(
     onDeleteVehicle: (String) -> Unit,
     onDecodeVin: suspend (String) -> Result<DecodedVinResult>,
     onFetchRecalls: suspend (VehicleProfile) -> List<VehicleRecall>,
-    onFetchWorkshopKeys: suspend () -> WorkshopKeysResult
+    onFetchWorkshopKeys: suspend () -> WorkshopKeysResult,
+    onLookupCharmManuals: suspend (String, String, String) -> List<CharmManualMatch>
 ) {
     val scope = rememberCoroutineScope()
     var workshopKeysResult by remember { mutableStateOf<WorkshopKeysResult?>(null) }
@@ -167,7 +169,7 @@ fun GarageScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Includes built-in C215 ABC suspension & M275 Biturbo V12 acoustic failure signatures, plus NHTSA VIN/recall lookups.",
+                            text = "Includes live Operation CHARM factory service manual (WIS) retrieval, C215 ABC & M275 V12 acoustic signatures, and NHTSA VIN/recalls.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -297,7 +299,10 @@ fun GarageScreen(
                                 GaragePill("C215 / M275 Profile Active", CyanPrimary)
                             }
                             if (car.workshopLibraryKey.isNotBlank()) {
-                                GaragePill("Workshop: ${car.workshopLibraryKey}", ElectricBlue)
+                                GaragePill(
+                                    VehicleKnowledgeRegistry.formatWorkshopBadge(car.workshopLibraryKey),
+                                    ElectricBlue
+                                )
                             }
                             if (car.vin.isNotBlank()) {
                                 GaragePill("VIN ${car.vin}", TextSecondary)
@@ -427,6 +432,7 @@ fun GarageScreen(
             workshopConfigured = workshopKeysResult?.configured == true,
             onDismiss = { editorOpen = false },
             onDecodeVin = onDecodeVin,
+            onLookupCharmManuals = onLookupCharmManuals,
             onSave = { saved ->
                 onSaveVehicle(saved, true)
                 editorOpen = false
@@ -467,6 +473,7 @@ private fun VehicleEditorDialog(
     workshopConfigured: Boolean,
     onDismiss: () -> Unit,
     onDecodeVin: suspend (String) -> Result<DecodedVinResult>,
+    onLookupCharmManuals: suspend (String, String, String) -> List<CharmManualMatch>,
     onSave: (VehicleProfile) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -482,6 +489,9 @@ private fun VehicleEditorDialog(
 
     var vinLoading by remember { mutableStateOf(false) }
     var vinMessage by remember { mutableStateOf<String?>(null) }
+    var charmLoading by remember { mutableStateOf(false) }
+    var charmMessage by remember { mutableStateOf<String?>(null) }
+    var charmMatches by remember { mutableStateOf<List<CharmManualMatch>>(emptyList()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -641,11 +651,66 @@ private fun VehicleEditorDialog(
                     onValueChange = { workshopKey = it },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
-                    label = { Text("Workshop Library Key (Motiv RAG)") },
-                    leadingIcon = { Icon(Icons.Rounded.MenuBook, contentDescription = null, tint = ElectricBlue) },
+                    label = { Text("Factory Manual (CHARM URL / Key)") },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null, tint = ElectricBlue) },
                     singleLine = true,
                     colors = SleekTextFieldColors()
                 )
+                OutlinedButton(
+                    enabled = !charmLoading && make.trim().isNotEmpty() && year.trim().isNotEmpty(),
+                    onClick = {
+                        charmLoading = true
+                        charmMessage = null
+                        charmMatches = emptyList()
+                        scope.launch {
+                            val list = onLookupCharmManuals(make, year, model)
+                            charmLoading = false
+                            charmMatches = list
+                            charmMessage = when {
+                                list.isEmpty() -> "No Operation CHARM manual matched that Year/Make (covers 1982–2013)."
+                                list.size == 1 -> {
+                                    workshopKey = list.first().url
+                                    "Linked: ${list.first().label}"
+                                }
+                                else -> "Tap a matching factory manual below:"
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.5f))
+                ) {
+                    if (charmLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = ElectricBlue)
+                    } else {
+                        Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null, tint = ElectricBlue, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text("Find CHARM Manual (1982–2013)", color = ElectricBlue)
+                }
+                charmMessage?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ElectricBlue
+                    )
+                }
+                if (charmMatches.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        charmMatches.forEach { m ->
+                            FilterChip(
+                                selected = workshopKey == m.url,
+                                onClick = {
+                                    workshopKey = m.url
+                                    charmMessage = "Linked: ${m.label}"
+                                },
+                                label = { Text(m.label) }
+                            )
+                        }
+                    }
+                }
                 if (workshopKeys.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -655,16 +720,16 @@ private fun VehicleEditorDialog(
                             FilterChip(
                                 selected = workshopKey == key,
                                 onClick = { workshopKey = key },
-                                label = { Text(key) }
+                                label = { Text(VehicleKnowledgeRegistry.formatWorkshopBadge(key)) }
                             )
                         }
                     }
                 } else {
                     Text(
                         text = if (workshopConfigured) {
-                            "No indexed workshop libraries returned yet (built-in CL 600 diagnostic knowledge works offline)."
+                            "Paste any charm.li vehicle URL or tap Find CHARM Manual."
                         } else {
-                            "Built-in 2003 CL 600 diagnostic knowledge is active; Workshop RAG activates when Supabase is linked & unpaused."
+                            "Paste any charm.li URL (1982–2013) or tap Find CHARM Manual."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted

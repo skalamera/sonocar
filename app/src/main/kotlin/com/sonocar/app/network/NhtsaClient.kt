@@ -120,12 +120,13 @@ class NhtsaClient {
                 }
             }
 
-            if (resolvedMake.isEmpty() || resolvedModel.isEmpty() || yearInt == null || yearInt!! < 1900) {
+            val validYear = yearInt
+            if (resolvedMake.isEmpty() || resolvedModel.isEmpty() || validYear == null || validYear < 1900) {
                 return@runCatching emptyList()
             }
 
             val candidates = linkedSetOf<String>()
-            val officials = fetchOfficialModels(resolvedMake, yearInt!!)
+            val officials = fetchOfficialModels(resolvedMake, validYear)
             matchOfficialModel(resolvedModel, officials)?.let { candidates.add(it) }
             candidates.add(resolvedModel)
             if (resolvedModel.contains(" ")) {

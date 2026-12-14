@@ -251,9 +251,10 @@ class GeminiDiagnosticClient {
         val trimmedQ = question.trim()
         val finalInput = if (workshopSnippets.isNotEmpty()) {
             val excerpts = workshopSnippets.joinToString("\n") { s ->
-                "- [${s.sourcePath} #${s.chunkIndex}] ${s.content.take(420)}"
+                val urlPart = s.url?.takeIf { it.isNotBlank() }?.let { " | $it" }.orEmpty()
+                "- [${s.sourcePath}$urlPart] ${s.content.take(650)}"
             }
-            "RELEVANT WORKSHOP MANUAL EXCERPTS (\"${workshopLibraryKey.trim()}\"):\n$excerpts\n\nOWNER FOLLOW-UP QUESTION:\n$trimmedQ"
+            "RELEVANT FACTORY WORKSHOP MANUAL EXCERPTS (\"${workshopLibraryKey.trim()}\"):\n$excerpts\n\nOWNER FOLLOW-UP QUESTION:\n$trimmedQ"
         } else {
             trimmedQ
         }
@@ -318,11 +319,13 @@ class GeminiDiagnosticClient {
             }
             "\n\nOFFICIAL NHTSA RECALLS ON FILE FOR THIS VEHICLE:\n$lines"
         } else ""
+        val effectiveKey = VehicleKnowledgeRegistry.resolveWorkshopKey(vehicle)
         val workshopBlock = if (workshopSnippets.isNotEmpty()) {
             val lines = workshopSnippets.joinToString("\n") { s ->
-                "- [Source: ${s.sourcePath} #${s.chunkIndex}] ${s.content.take(480)}"
+                val urlPart = s.url?.takeIf { it.isNotBlank() }?.let { " | $it" }.orEmpty()
+                "- [Source: ${s.sourcePath}$urlPart] ${s.content.take(700)}"
             }
-            "\n\nINDEXED WORKSHOP MANUAL EXCERPTS (\"${vehicle.workshopLibraryKey.trim()}\"):\n$lines"
+            "\n\nFACTORY WORKSHOP MANUAL EXCERPTS (\"$effectiveKey\"):\n$lines"
         } else ""
         val vehicleNotesLine = vehicle.notes.trim().takeIf { it.isNotEmpty() }
             ?.let { "\n            - Vehicle History / Mod Notes: $it" }
@@ -360,6 +363,7 @@ class GeminiDiagnosticClient {
             4. Reference specific timestamps in seconds (`timestamp_sec`) in `timeline_moments` where the noise spikes or where camera angle reveals the source.
             5. Provide safe, practical step-by-step DIY verification checks (`troubleshooting_steps`) with explicit safety warnings (e.g., never touch moving belts/fans, use jack stands, let exhaust cool).
             6. Set `urgency_level` conservatively if brake, steering, suspension, overheating, or severe internal engine knock (rod knock) symptoms are present.
+            7. When Factory Workshop Manual Excerpts or Model-Specific Reference notes are supplied, weave matching factory procedure codes/TSBs, fastener torque specs, or component checks directly into your `explanation` and `troubleshooting_steps`.
         """.trimIndent()
     }
 

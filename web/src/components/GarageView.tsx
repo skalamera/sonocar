@@ -7,6 +7,7 @@ import {
   BookOpen,
   Car,
   CheckCircle2,
+  ExternalLink,
   Loader2,
   Pencil,
   Plus,
@@ -21,6 +22,8 @@ import {
 } from "@/lib/models";
 import {
   CL600_2003_PRESET,
+  formatWorkshopLabel,
+  isCharmManualUrl,
   matchVehicleDossier,
 } from "@/lib/vehicleKnowledge";
 
@@ -164,9 +167,9 @@ export function GarageView({
                 2003 Mercedes-Benz CL 600 (C215 · M275)
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-[#94A3B8]">
-                Built-in C215 ABC hydraulic suspension &amp; M275 Biturbo V12
-                acoustic signatures, NHTSA VIN/recall retrieval, and Motiv
-                workshop manual support.
+                Live Operation CHARM factory service manual retrieval (WIS),
+                built-in C215 ABC suspension &amp; M275 Biturbo V12 acoustic
+                signatures, and NHTSA VIN/recall lookups.
               </p>
               <button
                 type="button"
@@ -251,12 +254,24 @@ export function GarageView({
                           {dossier.chassisCode} Profile Active
                         </span>
                       )}
-                      {car.workshopLibraryKey && (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-[#38BDF8]/40 bg-[#38BDF8]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#38BDF8]">
-                          <BookOpen className="h-3 w-3" />
-                          {car.workshopLibraryKey}
-                        </span>
-                      )}
+                      {car.workshopLibraryKey &&
+                        (isCharmManualUrl(car.workshopLibraryKey) ? (
+                          <a
+                            href={car.workshopLibraryKey}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-full border border-[#38BDF8]/45 bg-[#38BDF8]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#38BDF8] transition hover:bg-[#38BDF8]/20"
+                          >
+                            <BookOpen className="h-3 w-3" />
+                            {formatWorkshopLabel(car.workshopLibraryKey)}
+                            <ExternalLink className="h-2.5 w-2.5 opacity-80" />
+                          </a>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-[#38BDF8]/40 bg-[#38BDF8]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#38BDF8]">
+                            <BookOpen className="h-3 w-3" />
+                            {formatWorkshopLabel(car.workshopLibraryKey)}
+                          </span>
+                        ))}
                       {car.vin && (
                         <span className="inline-flex items-center rounded-full border border-[#1E2B3E] bg-[#151E2E] px-2.5 py-0.5 font-mono text-[10.5px] text-[#94A3B8]">
                           VIN {car.vin}
@@ -426,6 +441,50 @@ function VehicleEditorModal({
     msg: string;
   } | null>(null);
 
+  const [charmBusy, setCharmBusy] = useState(false);
+  const [charmMatches, setCharmMatches] = useState<
+    Array<{ label: string; url: string }>
+  >([]);
+  const [charmMessage, setCharmMessage] = useState<string | null>(null);
+
+  const handleFindCharm = async () => {
+    setCharmBusy(true);
+    setCharmMessage(null);
+    setCharmMatches([]);
+    try {
+      const qs = new URLSearchParams({
+        make: make.trim(),
+        year: year.trim(),
+        model: model.trim(),
+      });
+      const res = await fetch(`/api/workshop/charm-lookup?${qs.toString()}`);
+      const json = (await res.json()) as {
+        matches?: Array<{ label: string; url: string }>;
+        error?: string;
+      };
+      if (!res.ok) {
+        setCharmMessage(json.error || "CHARM lookup failed.");
+        return;
+      }
+      const list = Array.isArray(json.matches) ? json.matches : [];
+      setCharmMatches(list);
+      if (list.length === 0) {
+        setCharmMessage(
+          "No Operation CHARM manual matched that Year/Make (covers 1982–2013)."
+        );
+      } else if (list.length === 1) {
+        setWorkshopLibraryKey(list[0].url);
+        setCharmMessage(`Linked: ${list[0].label}`);
+      } else {
+        setCharmMessage("Tap a matching factory manual below to link it:");
+      }
+    } catch {
+      setCharmMessage("Could not reach Operation CHARM lookup endpoint.");
+    } finally {
+      setCharmBusy(false);
+    }
+  };
+
   const handleDecodeVin = async () => {
     setVinBusy(true);
     setVinStatus(null);
@@ -592,16 +651,55 @@ function VehicleEditorModal({
           </div>
 
           <div>
-            <label className="mb-1 block text-[11px] font-semibold text-[#94A3B8]">
-              Workshop Library Key (Motiv Supabase RAG)
-            </label>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="text-[11px] font-semibold text-[#94A3B8]">
+                Factory Service Manual (Operation CHARM URL or Key)
+              </label>
+              <button
+                type="button"
+                disabled={charmBusy || !make.trim() || !year.trim()}
+                onClick={handleFindCharm}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 px-2 py-0.5 text-[10.5px] font-bold text-[#38BDF8] disabled:opacity-45"
+              >
+                {charmBusy ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <BookOpen className="h-3 w-3" />
+                )}
+                Find CHARM Manual
+              </button>
+            </div>
             <input
               type="text"
               value={workshopLibraryKey}
               onChange={(e) => setWorkshopLibraryKey(e.target.value)}
-              placeholder="e.g. 2003 Mercedes-Benz CL 600"
+              placeholder="https://charm.li/Mercedes%20Benz/2003/..."
               className="w-full rounded-xl border border-[#1E2B3E] bg-[#151E2E]/75 px-3 py-2 text-xs text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#00E5FF] focus:outline-none"
             />
+            {charmMessage && (
+              <p className="mt-1 text-[11px] text-[#38BDF8]">{charmMessage}</p>
+            )}
+            {charmMatches.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {charmMatches.map((m) => (
+                  <button
+                    key={m.url}
+                    type="button"
+                    onClick={() => {
+                      setWorkshopLibraryKey(m.url);
+                      setCharmMessage(`Linked: ${m.label}`);
+                    }}
+                    className={`rounded-lg border px-2 py-1 text-left text-[11px] font-semibold ${
+                      workshopLibraryKey === m.url
+                        ? "border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]"
+                        : "border-[#1E2B3E] bg-[#151E2E] text-[#94A3B8]"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            )}
             {workshopKeys.length > 0 ? (
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {workshopKeys.map((k) => (
@@ -615,15 +713,15 @@ function VehicleEditorModal({
                         : "border-[#1E2B3E] bg-[#151E2E] text-[#94A3B8]"
                     }`}
                   >
-                    {k}
+                    {formatWorkshopLabel(k)}
                   </button>
                 ))}
               </div>
             ) : (
               <p className="mt-1 text-[11px] text-[#64748B]">
                 {workshopConfigured
-                  ? "No indexed libraries returned yet (built-in CL 600 dossier still active)."
-                  : "Built-in CL 600 diagnostic dossier active; Workshop RAG activates when Supabase is linked & unpaused."}
+                  ? "Paste any charm.li vehicle URL or click Find CHARM Manual."
+                  : "Paste any charm.li URL (1982–2013) or click Find CHARM Manual."}
               </p>
             )}
           </div>

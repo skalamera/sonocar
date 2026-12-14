@@ -18,6 +18,9 @@ export interface VehicleDossier {
   knownAcousticSignatures: KnownAcousticSignature[];
 }
 
+export const CL600_2003_CHARM_URL =
+  "https://charm.li/Mercedes%20Benz/2003/CL%20600%20%28215.376%29%20V12-5.5L%20Turbo%20%28275.950%29/";
+
 export const CL600_2003_PRESET: VehicleProfile = {
   id: "preset-2003-cl600-c215",
   year: "2003",
@@ -27,10 +30,49 @@ export const CL600_2003_PRESET: VehicleProfile = {
   engine: "5.5L Biturbo V12 (M275)",
   mileage: "",
   vin: "",
-  workshopLibraryKey: "2003 Mercedes-Benz CL 600",
+  workshopLibraryKey: CL600_2003_CHARM_URL,
   notes:
     "C215 chassis · M275 V12 Biturbo · 722.6 5-speed auto · ABC Active Body Control hydraulic suspension",
 };
+
+export function isCharmManualUrl(raw?: string | null): boolean {
+  const val = (raw ?? "").trim().toLowerCase();
+  return val.startsWith("https://charm.li/");
+}
+
+export function formatWorkshopLabel(key?: string | null): string {
+  const trimmed = (key ?? "").trim();
+  if (!trimmed) return "";
+  if (isCharmManualUrl(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const parts = parsed.pathname
+        .split("/")
+        .filter(Boolean)
+        .map((p) => decodeURIComponent(p));
+      if (parts.length >= 3) {
+        return `CHARM: ${parts[1]} ${parts[2]}`;
+      }
+      if (parts.length >= 1) {
+        return `CHARM: ${parts[parts.length - 1]}`;
+      }
+    } catch {
+      // Fallback below
+    }
+    return "Operation CHARM Manual";
+  }
+  return trimmed;
+}
+
+export function resolveDefaultWorkshopKey(vehicle: VehicleProfile): string {
+  const explicit = (vehicle.workshopLibraryKey ?? "").trim();
+  if (explicit) return explicit;
+  const dossier = matchVehicleDossier(vehicle);
+  if (dossier?.id === "mercedes-c215-cl600-m275") {
+    return CL600_2003_CHARM_URL;
+  }
+  return "";
+}
 
 const CL600_C215_M275_DOSSIER: VehicleDossier = {
   id: "mercedes-c215-cl600-m275",

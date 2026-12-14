@@ -1,16 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import {
-  EMPTY_VEHICLE,
-  formatVehicleDisplayName,
-  type CaptureContext,
-  type DiagnosticReport,
-  type DiagnosticSession,
-  type GeminiModelId,
-  type RecordingZone,
-  type VehicleProfile,
+import { EMPTY_VEHICLE, formatVehicleDisplayName } from "@/lib/models";
+import type {
+  CaptureContext,
+  DiagnosticReport,
+  DiagnosticSession,
+  GeminiModelId,
+  RecordingZone,
+  VehicleProfile,
 } from "@/lib/models";
+import { resolveDefaultWorkshopKey } from "@/lib/vehicleKnowledge";
 import {
   extractMonoPcmInBrowser,
   extractVideoMetadataAndThumbnail,
@@ -561,7 +561,7 @@ export function SonoCarApp({
         body: JSON.stringify({
           previousInteractionId: session.interactionId,
           question,
-          workshopLibraryKey: session.vehicle.workshopLibraryKey,
+          workshopLibraryKey: resolveDefaultWorkshopKey(session.vehicle),
           model: session.modelUsed || selectedModel,
         }),
       });

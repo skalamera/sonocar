@@ -16,6 +16,7 @@ import com.sonocar.app.model.DiagnosticSession
 import com.sonocar.app.model.RecordingZone
 import com.sonocar.app.model.VehicleKnowledgeRegistry
 import com.sonocar.app.model.VehicleProfile
+import com.sonocar.app.network.CharmManualMatch
 import com.sonocar.app.network.DecodedVinResult
 import com.sonocar.app.network.GeminiDiagnosticClient
 import com.sonocar.app.network.NhtsaClient
@@ -266,7 +267,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val model = settingsRepo.getSelectedModel()
                 val dossier = VehicleKnowledgeRegistry.match(vehicle)
-                val workshopKey = vehicle.workshopLibraryKey.trim()
+                val workshopKey = VehicleKnowledgeRegistry.resolveWorkshopKey(vehicle)
                 val workshopQuery = listOf(
                     context.zone.label,
                     context.conditions.joinToString(", ") { it.label },
@@ -378,7 +379,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val model = session.modelUsed ?: settingsRepo.getSelectedModel()
-                val wKey = session.vehicle.workshopLibraryKey.trim()
+                val wKey = VehicleKnowledgeRegistry.resolveWorkshopKey(session.vehicle)
                 val snippets = if (wKey.isNotEmpty()) {
                     workshopClient.searchChunks(wKey, trimmed, 5)
                 } else emptyList()
@@ -467,6 +468,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
 
     suspend fun fetchWorkshopKeys(): WorkshopKeysResult = workshopClient.listLibraryKeys()
+
+    suspend fun lookupCharmManuals(
+        make: String,
+        year: String,
+        model: String
+    ): List<CharmManualMatch> = workshopClient.lookupCharmManuals(make, year, model)
 
     fun saveSettings(
         apiKey: String,

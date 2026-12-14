@@ -1,5 +1,9 @@
 package com.sonocar.app.model
 
+import java.net.URL
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+
 data class KnownAcousticSignature(
     val symptom: String,
     val frequencyOrCadence: String,
@@ -20,6 +24,9 @@ data class VehicleDossier(
 
 object VehicleKnowledgeRegistry {
 
+    const val CL600_2003_CHARM_URL =
+        "https://charm.li/Mercedes%20Benz/2003/CL%20600%20%28215.376%29%20V12-5.5L%20Turbo%20%28275.950%29/"
+
     val CL600_2003_PRESET = VehicleProfile(
         id = "preset-2003-cl600-c215",
         year = "2003",
@@ -29,7 +36,7 @@ object VehicleKnowledgeRegistry {
         engine = "5.5L Biturbo V12 (M275)",
         mileage = "",
         vin = "",
-        workshopLibraryKey = "2003 Mercedes-Benz CL 600",
+        workshopLibraryKey = CL600_2003_CHARM_URL,
         notes = "C215 chassis · M275 V12 Biturbo · 722.6 5-speed auto · ABC Active Body Control hydraulic suspension"
     )
 
@@ -119,6 +126,35 @@ object VehicleKnowledgeRegistry {
         } else {
             cl600C215M275Dossier
         }
+    }
+
+    fun formatWorkshopBadge(key: String): String {
+        val trimmed = key.trim()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.lowercase().startsWith("https://charm.li/")) {
+            return runCatching {
+                val path = URL(trimmed).path
+                    .split("/")
+                    .filter { it.isNotBlank() }
+                    .map { URLDecoder.decode(it, StandardCharsets.UTF_8.name()) }
+                when {
+                    path.size >= 3 -> "CHARM: ${path[1]} ${path[2]}"
+                    path.isNotEmpty() -> "CHARM: ${path.last()}"
+                    else -> "Operation CHARM Manual"
+                }
+            }.getOrDefault("Operation CHARM Manual")
+        }
+        return trimmed
+    }
+
+    fun resolveWorkshopKey(vehicle: VehicleProfile): String {
+        val explicit = vehicle.workshopLibraryKey.trim()
+        if (explicit.isNotEmpty()) return explicit
+        val dossier = match(vehicle)
+        if (dossier?.id == cl600C215M275Dossier.id) {
+            return CL600_2003_CHARM_URL
+        }
+        return ""
     }
 
     fun formatForPrompt(dossier: VehicleDossier): String {
